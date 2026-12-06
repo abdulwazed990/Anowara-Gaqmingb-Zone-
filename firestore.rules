@@ -1,0 +1,441 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string && emailKey.size() >= 3 && emailKey.size() <= 128 && emailKey.matches('^[a-zA-Z0-9_.+\\-@]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email is string;
+    }
+
+    function userEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function staffDocExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/staff/$(userEmailLower()));
+    }
+
+    function staffDoc() {
+      return get(/databases/$(database)/documents/staff/$(userEmailLower())).data;
+    }
+
+    function isUidOrVerifiedStaff() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && userEmailLower() == 'mohammadabdulwazed1@gmail.com') ||
+        (staffDocExists() &&
+         staffDoc().isActive == true &&
+         (request.auth.token.email_verified == true || ('authUid' in staffDoc() && staffDoc().authUid == request.auth.uid)))
+      );
+    }
+
+    function isSuperAdmin() {
+      return isUidOrVerifiedStaff() && (
+        (request.auth.token.email_verified == true && userEmailLower() == 'mohammadabdulwazed1@gmail.com') ||
+        (staffDocExists() && staffDoc().role == 'SUPER_ADMIN')
+      );
+    }
+
+    function isStaff() {
+      return isUidOrVerifiedStaff() && (
+        (request.auth.token.email_verified == true && userEmailLower() == 'mohammadabdulwazed1@gmail.com') ||
+        (staffDocExists() && staffDoc().role in ['SUPER_ADMIN', 'MANAGER', 'CASHIER'])
+      );
+    }
+
+    function isManagerOrAbove() {
+      return isUidOrVerifiedStaff() && (
+        (request.auth.token.email_verified == true && userEmailLower() == 'mohammadabdulwazed1@gmail.com') ||
+        (staffDocExists() && staffDoc().role in ['SUPER_ADMIN', 'MANAGER'])
+      );
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidPublicSettings(data) {
+      return data.keys().hasAll(['businessName', 'tagline', 'locationAddress', 'halfHourRate', 'hourlyRate']) &&
+             data.keys().hasOnly(['businessName', 'tagline', 'locationAddress', 'phone', 'whatsapp', 'openingHours', 'logoUrl', 'heroBannerUrl', 'halfHourRate', 'hourlyRate', 'defaultTheme', 'updatedAt']) &&
+             data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120 &&
+             data.tagline is string && data.tagline.size() <= 120 &&
+             data.locationAddress is string && data.locationAddress.size() <= 240 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+             (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40)) &&
+             (!('openingHours' in data) || (data.openingHours is string && data.openingHours.size() <= 160)) &&
+             (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 600000)) &&
+             (!('heroBannerUrl' in data) || (data.heroBannerUrl is string && data.heroBannerUrl.size() <= 600000)) &&
+             (!('defaultTheme' in data) || data.defaultTheme in ['light', 'gta', 'fifa26', 'tekken6']) &&
+             data.halfHourRate is number && data.halfHourRate >= 0 &&
+             data.hourlyRate is number && data.hourlyRate >= 0;
+    }
+
+    function isValidAdminSettings(data) {
+      return data.keys().hasAll(['billingRoundingPolicy', 'maxCashierDiscountPercent', 'alarmSoundEnabled', 'defaultPaperSize', 'openingCashDefault']) &&
+             data.keys().hasOnly(['billingRoundingPolicy', 'maxCashierDiscountPercent', 'alarmSoundEnabled', 'defaultPaperSize', 'openingCashDefault', 'updatedAt']) &&
+             data.billingRoundingPolicy in ['EXACT_MINUTE', 'PER_15_MIN', 'PER_30_MIN'] &&
+             data.maxCashierDiscountPercent is number && data.maxCashierDiscountPercent >= 0 && data.maxCashierDiscountPercent <= 100 &&
+             data.alarmSoundEnabled is bool &&
+             data.defaultPaperSize in ['58mm', '80mm', 'A4'] &&
+             data.openingCashDefault is number && data.openingCashDefault >= 0;
+    }
+
+    function isValidStaffMember(data) {
+      return data.keys().hasAll(['email', 'name', 'role', 'permissions', 'isActive']) &&
+             data.keys().hasOnly(['email', 'username', 'authUid', 'name', 'role', 'permissions', 'isActive', 'createdAt', 'updatedAt']) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 128 &&
+             (!('username' in data) || (data.username is string && data.username.size() >= 1 && data.username.size() <= 64)) &&
+             (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.role in ['SUPER_ADMIN', 'MANAGER', 'CASHIER'] &&
+             data.permissions is list && data.permissions.size() <= 20 &&
+             (data.permissions.size() == 0 || data.permissions[0] is string) &&
+             data.isActive is bool;
+    }
+
+    function isValidStaffBootstrap(data) {
+      return data.keys().hasAll(['ownerUid', 'ownerEmail', 'ownerUsername']) &&
+             data.keys().hasOnly(['ownerUid', 'ownerEmail', 'ownerUsername', 'claimedAt']) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 128 &&
+             data.ownerUsername is string && data.ownerUsername.size() >= 1 && data.ownerUsername.size() <= 64;
+    }
+
+    function isValidStation(data) {
+      return data.keys().hasAll(['stationNumber', 'name', 'consoleModel', 'status', 'isUnlimited', 'hourlyRate', 'alarmAcknowledged']) &&
+             data.keys().hasOnly(['stationNumber', 'name', 'consoleModel', 'displaySpec', 'status', 'currentBookingId', 'selectedGameId', 'selectedGameName', 'startedAtMs', 'pausedAtMs', 'accumulatedPausedMs', 'bookedDurationMinutes', 'isUnlimited', 'hourlyRate', 'alarmAcknowledged', 'updatedAt']) &&
+             data.stationNumber is number && data.stationNumber >= 1 && data.stationNumber <= 6 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.consoleModel is string && data.consoleModel.size() >= 1 && data.consoleModel.size() <= 80 &&
+             (!('displaySpec' in data) || (data.displaySpec is string && data.displaySpec.size() <= 80)) &&
+             data.status in ['AVAILABLE', 'RESERVED', 'RUNNING', 'PAUSED', 'COMPLETED', 'MAINTENANCE'] &&
+             (!('currentBookingId' in data) || (data.currentBookingId is string && data.currentBookingId.size() <= 128)) &&
+             (!('selectedGameId' in data) || (data.selectedGameId is string && data.selectedGameId.size() <= 128)) &&
+             (!('selectedGameName' in data) || (data.selectedGameName is string && data.selectedGameName.size() <= 120)) &&
+             (!('startedAtMs' in data) || data.startedAtMs is number) &&
+             (!('pausedAtMs' in data) || data.pausedAtMs is number) &&
+             (!('accumulatedPausedMs' in data) || data.accumulatedPausedMs is number) &&
+             (!('bookedDurationMinutes' in data) || data.bookedDurationMinutes is number) &&
+             data.isUnlimited is bool &&
+             data.hourlyRate is number && data.hourlyRate >= 0 &&
+             data.alarmAcknowledged is bool;
+    }
+
+    function isValidGame(data) {
+      return data.keys().hasAll(['name', 'category', 'platform', 'description', 'ageRating', 'isKidsFriendly', 'isAvailable', 'assignedStationIds']) &&
+             data.keys().hasOnly(['name', 'category', 'platform', 'description', 'ageRating', 'isKidsFriendly', 'coverImageUrl', 'isAvailable', 'assignedStationIds', 'createdAt', 'updatedAt']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.category in ['Action', 'Adventure', 'Football', 'Fighting', 'Racing', 'Kids-Friendly'] &&
+             data.platform in ['PS4', 'PS5', 'PS4 / PS5'] &&
+             data.description is string && data.description.size() <= 600 &&
+             data.ageRating is string && data.ageRating.size() >= 1 && data.ageRating.size() <= 32 &&
+             data.isKidsFriendly is bool &&
+             (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 600000)) &&
+             data.isAvailable is bool &&
+             data.assignedStationIds is list && data.assignedStationIds.size() <= 6 &&
+             (data.assignedStationIds.size() == 0 || data.assignedStationIds[0] is string);
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'category', 'subCategory', 'price', 'stockQuantity', 'lowStockThreshold', 'isAvailable']) &&
+             data.keys().hasOnly(['name', 'category', 'subCategory', 'price', 'stockQuantity', 'lowStockThreshold', 'imageUrl', 'isAvailable', 'createdAt', 'updatedAt']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.category in ['DRINKS', 'SNACKS'] &&
+             data.subCategory is string && data.subCategory.size() >= 1 && data.subCategory.size() <= 80 &&
+             data.price is number && data.price >= 0 &&
+             data.stockQuantity is number && data.stockQuantity >= 0 &&
+             data.lowStockThreshold is number && data.lowStockThreshold >= 0 &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
+             data.isAvailable is bool;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['name', 'phone', 'totalVisits', 'totalSpent', 'outstandingDue']) &&
+             data.keys().hasOnly(['name', 'phone', 'totalVisits', 'totalSpent', 'outstandingDue', 'notes', 'createdAt', 'updatedAt']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 30 &&
+             data.totalVisits is number && data.totalVisits >= 0 &&
+             data.totalSpent is number && data.totalSpent >= 0 &&
+             data.outstandingDue is number && data.outstandingDue >= 0 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300));
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll(['bookingCode', 'tokenNumber', 'source', 'customerName', 'customerPhone', 'stationId', 'gameId', 'gameName', 'bookingDate', 'startTimeSlot', 'durationMinutes', 'isUnlimited', 'status', 'depositAmount', 'hourlyRate', 'gamingCharge', 'paymentStatus']) &&
+             data.keys().hasOnly(['bookingCode', 'tokenNumber', 'source', 'customerId', 'customerName', 'customerPhone', 'stationId', 'stationNumber', 'gameId', 'gameName', 'bookingDate', 'startTimeSlot', 'durationMinutes', 'isUnlimited', 'specialRequest', 'status', 'depositAmount', 'hourlyRate', 'gamingCharge', 'paymentStatus', 'startedAtMs', 'pausedAtMs', 'accumulatedPausedMs', 'endedAtMs', 'extendedMinutes', 'alarmAcknowledged', 'staffEmail', 'createdAt', 'updatedAt']) &&
+             data.bookingCode is string && data.bookingCode.size() >= 3 && data.bookingCode.size() <= 40 &&
+             data.tokenNumber is string && data.tokenNumber.size() >= 2 && data.tokenNumber.size() <= 40 &&
+             data.source in ['ONLINE_PREBOOKING', 'WALKIN_POS'] &&
+             (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+             data.customerPhone is string && data.customerPhone.size() >= 4 && data.customerPhone.size() <= 30 &&
+             data.stationId is string && data.stationId.size() >= 1 && data.stationId.size() <= 40 &&
+             (!('stationNumber' in data) || data.stationNumber is number) &&
+             data.gameId is string && data.gameId.size() >= 1 && data.gameId.size() <= 128 &&
+             data.gameName is string && data.gameName.size() >= 1 && data.gameName.size() <= 120 &&
+             data.bookingDate is string && data.bookingDate.size() >= 8 && data.bookingDate.size() <= 20 &&
+             data.startTimeSlot is string && data.startTimeSlot.size() >= 3 && data.startTimeSlot.size() <= 20 &&
+             data.durationMinutes is number && data.durationMinutes >= 0 &&
+             data.isUnlimited is bool &&
+             (!('specialRequest' in data) || (data.specialRequest is string && data.specialRequest.size() <= 400)) &&
+             data.status in ['PENDING', 'CONFIRMED', 'RUNNING', 'PAUSED', 'COMPLETED', 'CANCELLED', 'REJECTED'] &&
+             data.depositAmount is number && data.depositAmount >= 0 &&
+             data.hourlyRate is number && data.hourlyRate >= 0 &&
+             data.gamingCharge is number && data.gamingCharge >= 0 &&
+             data.paymentStatus in ['UNPAID', 'PARTIAL', 'PAID'] &&
+             (!('staffEmail' in data) || (data.staffEmail is string && data.staffEmail.size() <= 128));
+    }
+
+    function isValidAvailabilitySlot(data) {
+      return data.keys().hasAll(['bookingId', 'stationId', 'bookingDate', 'startTimeSlot', 'durationMinutes', 'status']) &&
+             data.keys().hasOnly(['bookingId', 'stationId', 'bookingDate', 'startTimeSlot', 'durationMinutes', 'status', 'updatedAt']) &&
+             data.bookingId is string && data.bookingId.size() >= 1 && data.bookingId.size() <= 128 &&
+             data.stationId is string && data.stationId.size() >= 1 && data.stationId.size() <= 40 &&
+             data.bookingDate is string && data.bookingDate.size() >= 8 && data.bookingDate.size() <= 20 &&
+             data.startTimeSlot is string && data.startTimeSlot.size() >= 3 && data.startTimeSlot.size() <= 20 &&
+             data.durationMinutes is number && data.durationMinutes >= 0 &&
+             data.status in ['PENDING', 'CONFIRMED', 'RUNNING'];
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['invoiceNumber', 'businessDate', 'customerName', 'gamingCharge', 'foodCharge', 'discountAmount', 'subtotal', 'grandTotal', 'amountReceived', 'changeReturned', 'outstandingBalance', 'paymentMethod', 'paymentStatus', 'items', 'staffEmail']) &&
+             data.keys().hasOnly(['invoiceNumber', 'businessDate', 'bookingId', 'tokenNumber', 'customerId', 'customerName', 'customerPhone', 'stationNumber', 'gamingCharge', 'foodCharge', 'discountAmount', 'subtotal', 'grandTotal', 'amountReceived', 'changeReturned', 'outstandingBalance', 'refundedAmount', 'paymentMethod', 'paymentStatus', 'items', 'staffEmail', 'createdAt']) &&
+             data.invoiceNumber is string && data.invoiceNumber.size() >= 3 && data.invoiceNumber.size() <= 40 &&
+             data.businessDate is string && data.businessDate.size() >= 8 && data.businessDate.size() <= 20 &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+             (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 30)) &&
+             data.gamingCharge is number && data.gamingCharge >= 0 &&
+             data.foodCharge is number && data.foodCharge >= 0 &&
+             data.discountAmount is number && data.discountAmount >= 0 &&
+             data.subtotal is number && data.subtotal >= 0 &&
+             data.grandTotal is number && data.grandTotal >= 0 &&
+             data.amountReceived is number && data.amountReceived >= 0 &&
+             data.changeReturned is number && data.changeReturned >= 0 &&
+             data.outstandingBalance is number && data.outstandingBalance >= 0 &&
+             data.paymentMethod in ['CASH', 'MOBILE', 'MIXED', 'DUE'] &&
+             data.paymentStatus in ['PAID', 'PARTIAL', 'UNPAID', 'REFUNDED'] &&
+             data.items is list && data.items.size() <= 50 &&
+             data.staffEmail is string && data.staffEmail.size() >= 3 && data.staffEmail.size() <= 128;
+    }
+
+    function isValidInventoryTx(data) {
+      return data.keys().hasAll(['productId', 'productName', 'type', 'quantityDelta', 'previousStock', 'newStock', 'staffEmail']) &&
+             data.keys().hasOnly(['productId', 'productName', 'type', 'quantityDelta', 'previousStock', 'newStock', 'invoiceId', 'note', 'staffEmail', 'createdAt']) &&
+             data.productId is string && data.productId.size() <= 128 &&
+             data.productName is string && data.productName.size() <= 120 &&
+             data.type in ['SALE', 'RESTOCK', 'ADJUSTMENT'] &&
+             data.quantityDelta is number &&
+             data.previousStock is number && data.previousStock >= 0 &&
+             data.newStock is number && data.newStock >= 0 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+             data.staffEmail is string && data.staffEmail.size() <= 128;
+    }
+
+    function isValidCashMovement(data) {
+      return data.keys().hasAll(['businessDate', 'type', 'amount', 'description', 'staffEmail']) &&
+             data.keys().hasOnly(['businessDate', 'type', 'amount', 'description', 'referenceId', 'staffEmail', 'createdAt']) &&
+             data.businessDate is string && data.businessDate.size() >= 8 && data.businessDate.size() <= 20 &&
+             data.type in ['OPENING', 'SALE_CASH', 'SALE_MOBILE', 'EXPENSE', 'REFUND', 'DUE_COLLECTION', 'ADJUSTMENT'] &&
+             data.amount is number && data.amount >= 0 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
+             (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128)) &&
+             data.staffEmail is string && data.staffEmail.size() <= 128;
+    }
+
+    function isValidBusinessDay(data) {
+      return data.keys().hasAll(['businessDate', 'status', 'openingTime', 'openingCash']) &&
+             data.keys().hasOnly(['businessDate', 'status', 'openingTime', 'closingTime', 'openingCash', 'expectedClosingCash', 'actualClosingCash', 'cashDifference', 'closedByEmail', 'reportSnapshot', 'createdAt', 'updatedAt']) &&
+             data.businessDate is string && data.businessDate.size() >= 8 && data.businessDate.size() <= 20 &&
+             data.status in ['OPEN', 'CLOSED'] &&
+             data.openingTime is string && data.openingTime.size() <= 40 &&
+             (!('closingTime' in data) || (data.closingTime is string && data.closingTime.size() <= 40)) &&
+             data.openingCash is number && data.openingCash >= 0;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['title', 'category', 'url', 'uploadedByEmail']) &&
+             data.keys().hasOnly(['title', 'category', 'url', 'uploadedByEmail', 'createdAt']) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.category in ['LOGO', 'BANNER', 'GAME', 'PRODUCT', 'OTHER'] &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 600000 &&
+             data.uploadedByEmail is string && data.uploadedByEmail.size() <= 128;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'details']) &&
+             data.keys().hasOnly(['actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
+             data.actorEmail is string && data.actorEmail.size() <= 128 &&
+             data.actorRole is string && data.actorRole.size() <= 40 &&
+             data.action is string && data.action.size() <= 120 &&
+             data.targetType is string && data.targetType.size() <= 60 &&
+             data.targetId is string && data.targetId.size() <= 128 &&
+             data.details is string && data.details.size() <= 500;
+    }
+
+    // 4. Collection Rules
+    match /settings/public {
+      allow get: if true;
+      allow create, update: if isManagerOrAbove() && isValidPublicSettings(incoming());
+    }
+
+    match /settings/admin {
+      allow get: if isStaff();
+      allow create, update: if isManagerOrAbove() && isValidAdminSettings(incoming());
+    }
+
+    match /staff_bootstrap/{docId} {
+      allow get: if isSignedIn() && docId == 'claimed';
+      allow create: if isSignedIn() &&
+        docId == 'claimed' &&
+        !exists(/databases/$(database)/documents/staff_bootstrap/claimed) &&
+        isValidStaffBootstrap(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().ownerEmail.lower() == userEmailLower() &&
+        existsAfter(/databases/$(database)/documents/staff/$(userEmailLower()));
+    }
+
+    match /staff/{staffEmail} {
+      allow get: if isSuperAdmin() || (
+        isSignedIn() &&
+        userEmailLower() == staffEmail &&
+        (
+          request.auth.token.email_verified == true ||
+          (resource != null && 'authUid' in existing() && existing().authUid == request.auth.uid)
+        )
+      );
+      allow list: if isSuperAdmin();
+      allow create: if isValidEmailKey(staffEmail) &&
+        isValidStaffMember(incoming()) &&
+        incoming().email.lower() == staffEmail &&
+        (
+          isSuperAdmin() ||
+          (
+            isSignedIn() &&
+            staffEmail == userEmailLower() &&
+            !exists(/databases/$(database)/documents/staff_bootstrap/claimed) &&
+            existsAfter(/databases/$(database)/documents/staff_bootstrap/claimed) &&
+            incoming().role == 'SUPER_ADMIN' &&
+            incoming().isActive == true &&
+            'authUid' in incoming() &&
+            incoming().authUid == request.auth.uid
+          )
+        );
+      allow update: if isSuperAdmin() &&
+        isValidEmailKey(staffEmail) &&
+        isValidStaffMember(incoming()) &&
+        incoming().email.lower() == staffEmail;
+      allow delete: if isSuperAdmin() &&
+        isValidEmailKey(staffEmail) &&
+        staffEmail != 'mohammadabdulwazed1@gmail.com' &&
+        (!exists(/databases/$(database)/documents/staff_bootstrap/claimed) ||
+         staffEmail != get(/databases/$(database)/documents/staff_bootstrap/claimed).data.ownerEmail.lower());
+    }
+
+    match /stations/{stationId} {
+      allow get, list: if true;
+      allow create: if isManagerOrAbove() && isValidId(stationId) && isValidStation(incoming());
+      allow update: if isStaff() && isValidId(stationId) && isValidStation(incoming()) && incoming().stationNumber == existing().stationNumber;
+    }
+
+    match /games/{gameId} {
+      allow get, list: if true;
+      allow create, update: if isManagerOrAbove() && isValidId(gameId) && isValidGame(incoming());
+      allow delete: if isManagerOrAbove() && isValidId(gameId);
+    }
+
+    match /products/{productId} {
+      allow get, list: if true;
+      allow create: if isManagerOrAbove() && isValidId(productId) && isValidProduct(incoming());
+      allow update: if isValidId(productId) && isValidProduct(incoming()) && (
+        isManagerOrAbove() ||
+        (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt']))
+      );
+      allow delete: if isManagerOrAbove() && isValidId(productId);
+    }
+
+    match /customers/{customerId} {
+      allow get, list: if isStaff();
+      allow create, update: if isStaff() && isValidId(customerId) && isValidCustomer(incoming());
+      allow delete: if isSuperAdmin() && isValidId(customerId);
+    }
+
+    match /bookings/{bookingId} {
+      allow get, list: if isStaff();
+      allow create: if isValidId(bookingId) && isValidBooking(incoming()) && (
+        isStaff() ||
+        (
+          incoming().source == 'ONLINE_PREBOOKING' &&
+          incoming().status == 'PENDING' &&
+          incoming().depositAmount == 0 &&
+          incoming().paymentStatus == 'UNPAID' &&
+          incoming().gamingCharge == 0 &&
+          !('staffEmail' in incoming()) &&
+          incoming().createdAt == request.time
+        )
+      );
+      allow update: if isStaff() && isValidId(bookingId) && isValidBooking(incoming()) && incoming().bookingCode == existing().bookingCode && incoming().source == existing().source;
+      allow delete: if isSuperAdmin() && isValidId(bookingId);
+    }
+
+    match /availability_slots/{slotId} {
+      allow get, list: if true;
+      allow create: if isValidId(slotId) && isValidAvailabilitySlot(incoming()) && (
+        isStaff() ||
+        (
+          incoming().status == 'PENDING' &&
+          existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+        )
+      );
+      allow update, delete: if isStaff() && isValidId(slotId);
+    }
+
+    match /invoices/{invoiceId} {
+      allow get, list: if isStaff();
+      allow create: if isStaff() && isValidId(invoiceId) && isValidInvoice(incoming()) && incoming().staffEmail.lower() == userEmailLower();
+      allow update: if isStaff() && isValidId(invoiceId) && isValidInvoice(incoming()) && incoming().invoiceNumber == existing().invoiceNumber && incoming().businessDate == existing().businessDate;
+    }
+
+    match /inventory_transactions/{txId} {
+      allow get, list: if isStaff();
+      allow create: if isStaff() && isValidId(txId) && isValidInventoryTx(incoming()) && incoming().staffEmail.lower() == userEmailLower();
+    }
+
+    match /cash_movements/{movementId} {
+      allow get, list: if isStaff();
+      allow create: if isStaff() && isValidId(movementId) && isValidCashMovement(incoming()) && incoming().staffEmail.lower() == userEmailLower();
+    }
+
+    match /business_days/{dateId} {
+      allow get, list: if isStaff();
+      allow create: if isStaff() && isValidId(dateId) && isValidBusinessDay(incoming());
+      allow update: if isStaff() && isValidId(dateId) && isValidBusinessDay(incoming()) && incoming().businessDate == existing().businessDate;
+    }
+
+    match /media_gallery/{mediaId} {
+      allow get, list: if true;
+      allow create, update: if isManagerOrAbove() && isValidId(mediaId) && isValidMediaAsset(incoming());
+      allow delete: if isManagerOrAbove() && isValidId(mediaId);
+    }
+
+    match /activity_logs/{logId} {
+      allow get, list: if isManagerOrAbove();
+      allow create: if isStaff() && isValidId(logId) && isValidActivityLog(incoming()) && incoming().actorEmail.lower() == userEmailLower();
+    }
+  }
+}

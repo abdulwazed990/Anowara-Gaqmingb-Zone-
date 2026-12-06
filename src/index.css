@@ -1,0 +1,236 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root,
+[data-theme="light"] {
+  --theme-canvas: #f8fafc;
+  --theme-surface: #ffffff;
+  --theme-surface-alt: #f1f5f9;
+  --theme-border: #e2e8f0;
+  --theme-text: #0f172a;
+  --theme-text-muted: #475569;
+  --theme-accent: #1d4ed8;
+  --theme-accent-hover: #1e40af;
+  --theme-accent-soft: #eff6ff;
+  --theme-accent-border: #bfdbfe;
+  --theme-secondary: #0284c7;
+  --theme-hero-scrim: linear-gradient(90deg, rgba(248, 250, 252, 0.96) 0%, rgba(248, 250, 252, 0.88) 48%, rgba(248, 250, 252, 0.35) 100%);
+}
+
+[data-theme="gta"] {
+  --theme-canvas: #fffbf5;
+  --theme-surface: #ffffff;
+  --theme-surface-alt: #fef3e7;
+  --theme-border: #f2dfd0;
+  --theme-text: #18181b;
+  --theme-text-muted: #52525b;
+  --theme-accent: #e11d48;
+  --theme-accent-hover: #be123c;
+  --theme-accent-soft: #fff1f2;
+  --theme-accent-border: #fecdd3;
+  --theme-secondary: #0891b2;
+  --theme-hero-scrim: linear-gradient(90deg, rgba(255, 251, 245, 0.96) 0%, rgba(255, 251, 245, 0.88) 48%, rgba(255, 251, 245, 0.35) 100%);
+}
+
+[data-theme="fifa26"] {
+  --theme-canvas: #f4faf6;
+  --theme-surface: #ffffff;
+  --theme-surface-alt: #eaf6ee;
+  --theme-border: #d1e7d7;
+  --theme-text: #0f172a;
+  --theme-text-muted: #334155;
+  --theme-accent: #15803d;
+  --theme-accent-hover: #166534;
+  --theme-accent-soft: #dcfce7;
+  --theme-accent-border: #bbf7d0;
+  --theme-secondary: #b45309;
+  --theme-hero-scrim: linear-gradient(90deg, rgba(244, 250, 246, 0.96) 0%, rgba(244, 250, 246, 0.88) 48%, rgba(244, 250, 246, 0.35) 100%);
+}
+
+[data-theme="tekken6"] {
+  --theme-canvas: #faf7f6;
+  --theme-surface: #ffffff;
+  --theme-surface-alt: #f4ecea;
+  --theme-border: #e7dad7;
+  --theme-text: #18181b;
+  --theme-text-muted: #44403c;
+  --theme-accent: #dc2626;
+  --theme-accent-hover: #b91c1c;
+  --theme-accent-soft: #fef2f2;
+  --theme-accent-border: #fecaca;
+  --theme-secondary: #b45309;
+  --theme-hero-scrim: linear-gradient(90deg, rgba(250, 247, 246, 0.96) 0%, rgba(250, 247, 246, 0.88) 48%, rgba(250, 247, 246, 0.35) 100%);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: var(--theme-canvas);
+    color: var(--theme-text);
+  }
+
+  body {
+    background-color: var(--theme-canvas);
+    color: var(--theme-text);
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Light-mode semantic utility helpers driven by active theme */
+.theme-canvas {
+  background-color: var(--theme-canvas);
+  color: var(--theme-text);
+}
+
+.theme-surface {
+  background-color: var(--theme-surface);
+  border-color: var(--theme-border);
+  color: var(--theme-text);
+}
+
+.theme-surface-alt {
+  background-color: var(--theme-surface-alt);
+  border-color: var(--theme-border);
+}
+
+.theme-border {
+  border-color: var(--theme-border);
+}
+
+.theme-muted {
+  color: var(--theme-text-muted);
+}
+
+.theme-accent-text {
+  color: var(--theme-accent);
+}
+
+.theme-accent-bg {
+  background-color: var(--theme-accent);
+  color: #ffffff;
+}
+
+.theme-accent-bg:hover {
+  background-color: var(--theme-accent-hover);
+}
+
+.theme-accent-soft {
+  background-color: var(--theme-accent-soft);
+  border-color: var(--theme-accent-border);
+  color: var(--theme-accent);
+}
+
+/* Custom subtle light scrollbars for POS & Admin tables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--theme-surface-alt);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--theme-accent);
+}
+
+/* Thermal (58mm / 80mm) & A4 Print Stylesheet */
+@media print {
+  @page {
+    margin: 1.5mm;
+    size: auto;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* When direct POS receipt portal is mounted, hide the entire SPA root so no blank pages print */
+  body:has(.portal-print-root) > *:not(.portal-print-root) {
+    display: none !important;
+  }
+
+  body:not(:has(.portal-print-root)) * {
+    visibility: hidden !important;
+  }
+
+  body:not(:has(.portal-print-root)) .print-root,
+  body:not(:has(.portal-print-root)) .print-root * {
+    visibility: visible !important;
+  }
+
+  .print-root {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    opacity: 1 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .portal-print-root {
+    position: static !important;
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    left: auto !important;
+    top: auto !important;
+    padding: 1.5mm 2mm !important;
+    margin: 0 !important;
+  }
+
+  .print-58mm {
+    width: 54mm !important;
+    max-width: 54mm !important;
+    font-size: 9.5px !important;
+    line-height: 1.2 !important;
+  }
+
+  .print-80mm {
+    width: 72mm !important;
+    max-width: 72mm !important;
+    font-size: 10px !important;
+    line-height: 1.25 !important;
+  }
+
+  .print-a4 {
+    width: 190mm !important;
+    max-width: 190mm !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}

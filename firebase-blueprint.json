@@ -1,0 +1,373 @@
+{
+  "entities": {
+    "PublicSettings": {
+      "title": "PublicSettings",
+      "description": "Publicly visible branding, contact info, opening hours, and gaming rate configuration.",
+      "type": "object",
+      "properties": {
+        "businessName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 120 },
+        "locationAddress": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "openingHours": { "type": "string", "maxLength": 160 },
+        "logoUrl": { "type": "string", "maxLength": 600000 },
+        "heroBannerUrl": { "type": "string", "maxLength": 600000 },
+        "halfHourRate": { "type": "number" },
+        "hourlyRate": { "type": "number" },
+        "defaultTheme": { "type": "string", "enum": ["light", "gta", "fifa26", "tekken6"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessName", "tagline", "locationAddress", "halfHourRate", "hourlyRate"]
+    },
+    "AdminSettings": {
+      "title": "AdminSettings",
+      "description": "Internal POS, billing, alarm, and printer policies.",
+      "type": "object",
+      "properties": {
+        "billingRoundingPolicy": { "type": "string", "enum": ["EXACT_MINUTE", "PER_15_MIN", "PER_30_MIN"] },
+        "maxCashierDiscountPercent": { "type": "number" },
+        "alarmSoundEnabled": { "type": "boolean" },
+        "defaultPaperSize": { "type": "string", "enum": ["58mm", "80mm", "A4"] },
+        "openingCashDefault": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["billingRoundingPolicy", "maxCashierDiscountPercent", "alarmSoundEnabled", "defaultPaperSize", "openingCashDefault"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Authorized admin, manager, or cashier account keyed by lowercase internal auth email.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 64 },
+        "authUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "MANAGER", "CASHIER"] },
+        "permissions": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "role", "permissions", "isActive"]
+    },
+    "StaffBootstrap": {
+      "title": "StaffBootstrap",
+      "description": "One-time first-run Super Admin bootstrap claim lock.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 128 },
+        "ownerUsername": { "type": "string", "maxLength": 64 },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ownerEmail", "ownerUsername"]
+    },
+    "Station": {
+      "title": "Station",
+      "description": "One of the 6 physical PlayStation gaming stations and its live operational state.",
+      "type": "object",
+      "properties": {
+        "stationNumber": { "type": "number" },
+        "name": { "type": "string", "maxLength": 40 },
+        "consoleModel": { "type": "string", "maxLength": 80 },
+        "displaySpec": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["AVAILABLE", "RESERVED", "RUNNING", "PAUSED", "COMPLETED", "MAINTENANCE"] },
+        "currentBookingId": { "type": "string", "maxLength": 128 },
+        "selectedGameId": { "type": "string", "maxLength": 128 },
+        "selectedGameName": { "type": "string", "maxLength": 120 },
+        "startedAtMs": { "type": "number" },
+        "pausedAtMs": { "type": "number" },
+        "accumulatedPausedMs": { "type": "number" },
+        "bookedDurationMinutes": { "type": "number" },
+        "isUnlimited": { "type": "boolean" },
+        "hourlyRate": { "type": "number" },
+        "alarmAcknowledged": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["stationNumber", "name", "consoleModel", "status", "isUnlimited", "hourlyRate", "alarmAcknowledged"]
+    },
+    "Game": {
+      "title": "Game",
+      "description": "PlayStation game title in the lounge collection.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Action", "Adventure", "Football", "Fighting", "Racing", "Kids-Friendly"] },
+        "platform": { "type": "string", "enum": ["PS4", "PS5", "PS4 / PS5"] },
+        "description": { "type": "string", "maxLength": 600 },
+        "ageRating": { "type": "string", "maxLength": 32 },
+        "isKidsFriendly": { "type": "boolean" },
+        "coverImageUrl": { "type": "string", "maxLength": 600000 },
+        "isAvailable": { "type": "boolean" },
+        "assignedStationIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "platform", "description", "ageRating", "isKidsFriendly", "isAvailable", "assignedStationIds"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Food, drink, or retail product with live inventory count.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["DRINKS", "SNACKS"] },
+        "subCategory": { "type": "string", "maxLength": 80 },
+        "price": { "type": "number" },
+        "stockQuantity": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 600000 },
+        "isAvailable": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "subCategory", "price", "stockQuantity", "lowStockThreshold", "isAvailable"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer profile for repeat visits, dues, and receipts.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "totalVisits": { "type": "number" },
+        "totalSpent": { "type": "number" },
+        "outstandingDue": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "totalVisits", "totalSpent", "outstandingDue"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Pre-booking request or active/completed gaming session.",
+      "type": "object",
+      "properties": {
+        "bookingCode": { "type": "string", "maxLength": 40 },
+        "tokenNumber": { "type": "string", "maxLength": 40 },
+        "source": { "type": "string", "enum": ["ONLINE_PREBOOKING", "WALKIN_POS"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "stationId": { "type": "string", "maxLength": 40 },
+        "stationNumber": { "type": "number" },
+        "gameId": { "type": "string", "maxLength": 128 },
+        "gameName": { "type": "string", "maxLength": 120 },
+        "bookingDate": { "type": "string", "maxLength": 20 },
+        "startTimeSlot": { "type": "string", "maxLength": 20 },
+        "durationMinutes": { "type": "number" },
+        "isUnlimited": { "type": "boolean" },
+        "specialRequest": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["PENDING", "CONFIRMED", "RUNNING", "PAUSED", "COMPLETED", "CANCELLED", "REJECTED"] },
+        "depositAmount": { "type": "number" },
+        "hourlyRate": { "type": "number" },
+        "gamingCharge": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["UNPAID", "PARTIAL", "PAID"] },
+        "startedAtMs": { "type": "number" },
+        "pausedAtMs": { "type": "number" },
+        "accumulatedPausedMs": { "type": "number" },
+        "endedAtMs": { "type": "number" },
+        "extendedMinutes": { "type": "number" },
+        "alarmAcknowledged": { "type": "boolean" },
+        "staffEmail": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingCode", "tokenNumber", "source", "customerName", "customerPhone", "stationId", "gameId", "gameName", "bookingDate", "startTimeSlot", "durationMinutes", "isUnlimited", "status", "depositAmount", "hourlyRate", "gamingCharge", "paymentStatus"]
+    },
+    "AvailabilitySlot": {
+      "title": "AvailabilitySlot",
+      "description": "Publicly readable non-PII slot lock preventing overlapping bookings.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "stationId": { "type": "string", "maxLength": 40 },
+        "bookingDate": { "type": "string", "maxLength": 20 },
+        "startTimeSlot": { "type": "string", "maxLength": 20 },
+        "durationMinutes": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "CONFIRMED", "RUNNING"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookingId", "stationId", "bookingDate", "startTimeSlot", "durationMinutes", "status"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Permanent sales invoice combining gaming and food/drink line items.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "businessDate": { "type": "string", "maxLength": 20 },
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "tokenNumber": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "stationNumber": { "type": "number" },
+        "gamingCharge": { "type": "number" },
+        "foodCharge": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "amountReceived": { "type": "number" },
+        "changeReturned": { "type": "number" },
+        "outstandingBalance": { "type": "number" },
+        "refundedAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "MOBILE", "MIXED", "DUE"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "PARTIAL", "UNPAID", "REFUNDED"] },
+        "items": { "type": "array" },
+        "staffEmail": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNumber", "businessDate", "customerName", "gamingCharge", "foodCharge", "discountAmount", "subtotal", "grandTotal", "amountReceived", "changeReturned", "outstandingBalance", "paymentMethod", "paymentStatus", "items", "staffEmail"]
+    },
+    "InventoryTransaction": {
+      "title": "InventoryTransaction",
+      "description": "Audit log of every stock addition, sale deduction, or manual adjustment.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["SALE", "RESTOCK", "ADJUSTMENT"] },
+        "quantityDelta": { "type": "number" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 240 },
+        "staffEmail": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "type", "quantityDelta", "previousStock", "newStock", "staffEmail"]
+    },
+    "CashMovement": {
+      "title": "CashMovement",
+      "description": "Ledger entry for cash register openings, cash/mobile sales, refunds, expenses, and due collections.",
+      "type": "object",
+      "properties": {
+        "businessDate": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["OPENING", "SALE_CASH", "SALE_MOBILE", "EXPENSE", "REFUND", "DUE_COLLECTION", "ADJUSTMENT"] },
+        "amount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 240 },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "staffEmail": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessDate", "type", "amount", "description", "staffEmail"]
+    },
+    "BusinessDay": {
+      "title": "BusinessDay",
+      "description": "Daily register state and permanent end-of-day closing snapshot.",
+      "type": "object",
+      "properties": {
+        "businessDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED"] },
+        "openingTime": { "type": "string", "maxLength": 40 },
+        "closingTime": { "type": "string", "maxLength": 40 },
+        "openingCash": { "type": "number" },
+        "expectedClosingCash": { "type": "number" },
+        "actualClosingCash": { "type": "number" },
+        "cashDifference": { "type": "number" },
+        "closedByEmail": { "type": "string", "maxLength": 128 },
+        "reportSnapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessDate", "status", "openingTime", "openingCash"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Permanent media gallery asset for logos, banners, games, and products.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["LOGO", "BANNER", "GAME", "PRODUCT", "OTHER"] },
+        "url": { "type": "string", "maxLength": 600000 },
+        "uploadedByEmail": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "url", "uploadedByEmail"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable administrative audit trail.",
+      "type": "object",
+      "properties": {
+        "actorEmail": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorEmail", "actorRole", "action", "targetType", "targetId", "details"]
+    }
+  },
+  "firestore": {
+    "/settings/public": {
+      "schema": { "$ref": "#/entities/PublicSettings" },
+      "description": "Public website settings, business logo, contact details, and hourly rates."
+    },
+    "/settings/admin": {
+      "schema": { "$ref": "#/entities/AdminSettings" },
+      "description": "Admin-only billing, discount, alarm, and printer defaults."
+    },
+    "/staff/{staffEmail}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Staff RBAC directory keyed by lowercase email address."
+    },
+    "/staff_bootstrap/{docId}": {
+      "schema": { "$ref": "#/entities/StaffBootstrap" },
+      "description": "One-time Super Admin bootstrap claim lock."
+    },
+    "/stations/{stationId}": {
+      "schema": { "$ref": "#/entities/Station" },
+      "description": "Six PlayStation gaming stations (station_01 to station_06)."
+    },
+    "/games/{gameId}": {
+      "schema": { "$ref": "#/entities/Game" },
+      "description": "Game library entries with age ratings and station assignments."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Food and beverage inventory items."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer profiles and outstanding balances."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Advance pre-bookings and active/completed gaming sessions."
+    },
+    "/availability_slots/{slotId}": {
+      "schema": { "$ref": "#/entities/AvailabilitySlot" },
+      "description": "Non-PII slot reservations used by public pre-booking slot checker."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Permanent combined gaming and food/drink invoices."
+    },
+    "/inventory_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/InventoryTransaction" },
+      "description": "Stock movement history."
+    },
+    "/cash_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/CashMovement" },
+      "description": "Register cash flow, expenses, and refunds."
+    },
+    "/business_days/{dateId}": {
+      "schema": { "$ref": "#/entities/BusinessDay" },
+      "description": "Daily business opening/closing and reconciliation records."
+    },
+    "/media_gallery/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Uploaded business logos, banners, game covers, and product photos."
+    },
+    "/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Staff and admin action audit logs."
+    }
+  }
+}

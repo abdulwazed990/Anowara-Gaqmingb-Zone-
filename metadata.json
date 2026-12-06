@@ -1,0 +1,8 @@
+{
+  "name": "ANOWARA GAMING ZONE",
+  "description": "PlayStation gaming zone website, live station timer engine, POS counter, pre-booking portal, inventory, and daily cash management system for Anowara City Center, Chittagong.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
