@@ -44,6 +44,7 @@ import {
   getStationTimerState,
   getTodayDateStr,
 } from '../../lib/utils';
+import { CRASH_BUFFER_MINUTES } from '../../lib/defaults';
 import type {
   Booking,
   DailyReportSnapshot,
@@ -176,10 +177,18 @@ export const PosTerminal: React.FC = () => {
   );
 
   const stationTimer = selectedStation ? getStationTimerState(selectedStation, nowMs) : null;
-  const stationIsOccupied =
-    selectedStation?.status === 'RUNNING' ||
-    selectedStation?.status === 'PAUSED' ||
-    selectedStation?.status === 'COMPLETED';
+  const stationIsTimeExpired = Boolean(
+    selectedStation &&
+      selectedStation.status === 'RUNNING' &&
+      !selectedStation.isUnlimited &&
+      stationTimer?.isTimeCompleted
+  );
+  const stationIsOccupied = Boolean(
+    !stationIsTimeExpired &&
+      (selectedStation?.status === 'RUNNING' ||
+        selectedStation?.status === 'PAUSED' ||
+        selectedStation?.status === 'COMPLETED')
+  );
 
   const currentStationBill = useMemo(() => {
     if (!selectedStation || !stationIsOccupied || !stationTimer) return 0;
@@ -203,7 +212,7 @@ export const PosTerminal: React.FC = () => {
     adminSettings,
   ]);
 
-  const stationIsFree = selectedStation?.status === 'AVAILABLE';
+  const stationIsFree = selectedStation?.status === 'AVAILABLE' || stationIsTimeExpired;
   const stationLockedForNewCustomer =
     stationIsOccupied ||
     selectedStation?.status === 'MAINTENANCE' ||
@@ -224,9 +233,9 @@ export const PosTerminal: React.FC = () => {
     [durationMinutes, isUnlimited, publicSettings.halfHourRate, publicSettings.hourlyRate]
   );
 
-  // Auto-staged Game session whenever selected station is FREE and Game isn't explicitly removed
+  // Auto-staged Game session whenever selected station is FREE (or expired) and Game isn't explicitly removed
   const activeAutoGame: StagedGameOrder | null = useMemo(() => {
-    if (!selectedStation || selectedStation.status !== 'AVAILABLE') return null;
+    if (!selectedStation || !stationIsFree) return null;
     if (!includeNewGameInBill || isUnlimited || !selectedGameObj) return null;
     return {
       stationId: selectedStation.id,
@@ -526,9 +535,14 @@ export const PosTerminal: React.FC = () => {
       );
       setAutoPrintPayload({ kind: 'INVOICE', invoice, checkoutMeta });
       if (startGameSessionPayload && checkoutStation) {
-        const nextFree = stations.find(
-          (s) => s.id !== checkoutStation.id && s.status === 'AVAILABLE'
-        );
+        const nextFree = stations.find((s) => {
+          if (s.id === checkoutStation.id) return false;
+          if (s.status === 'AVAILABLE') return true;
+          if (s.status === 'RUNNING' && !s.isUnlimited) {
+            return getStationTimerState(s, nowMs).isTimeCompleted;
+          }
+          return false;
+        });
         if (nextFree) setSelectedStationId(nextFree.id);
       }
     } catch (err) {
@@ -726,11 +740,14 @@ export const PosTerminal: React.FC = () => {
       {/* Station Selector Strip */}
       <div className="flex flex-wrap items-center gap-1.5 theme-surface border theme-border rounded-lg p-1.5 shadow-sm">
         {stations.map((st) => {
+          const stTimer = getStationTimerState(st, nowMs);
+          const stExpired = st.status === 'RUNNING' && !st.isUnlimited && stTimer.isTimeCompleted;
           const isFull =
-            st.status === 'RUNNING' || st.status === 'PAUSED' || st.status === 'COMPLETED';
+            !stExpired &&
+            (st.status === 'RUNNING' || st.status === 'PAUSED' || st.status === 'COMPLETED');
           const statusLabel = isFull
             ? 'FULL'
-            : st.status === 'AVAILABLE'
+            : st.status === 'AVAILABLE' || stExpired
             ? 'FREE'
             : st.status.slice(0, 4);
           return (
@@ -941,7 +958,7 @@ export const PosTerminal: React.FC = () => {
                           <>
                             <div className="text-[11px] text-slate-500">
                               {alreadyPaidGamingAmount > 0
-                                ? `Paid ${formatBDT(alreadyPaidGamingAmount)} · Overtime Due`
+                                ? `Paid ${formatBDT(alreadyPaidGamingAmount)} · Extended Time Due`
                                 : 'Gaming Charge Due'}
                             </div>
                             <div className="font-mono text-xl font-bold theme-accent-text tabular-nums">
@@ -1086,7 +1103,7 @@ export const PosTerminal: React.FC = () => {
 
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Play Time (Pay First Only)
+                          Play Time (+{CRASH_BUFFER_MINUTES}m Crash Buffer Auto Added)
                         </label>
                         <div className="flex flex-wrap gap-1.5">
                           {DURATION_PRESETS.slice(0, 5).map((p) => {
@@ -1106,7 +1123,7 @@ export const PosTerminal: React.FC = () => {
                                     : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                                 }`}
                               >
-                                {p.shortLabel}
+                                {p.shortLabel} +{CRASH_BUFFER_MINUTES}m
                               </button>
                             );
                           })}
@@ -1117,7 +1134,7 @@ export const PosTerminal: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="w-full text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
                         {includeNewGameInBill
-                          ? `Pay First Required (${formatBDT(previewNewGamePrice)}) — Auto added to Combined Bill`
+                          ? `Pay First (${formatBDT(previewNewGamePrice)}) · Timer: ${durationMinutes + CRASH_BUFFER_MINUTES}m (${durationMinutes}m + ${CRASH_BUFFER_MINUTES}m crash buffer)`
                           : 'Game removed (Food-Only walk-in mode) — tap any play time above to re-add.'}
                       </div>
                     </div>
@@ -1289,7 +1306,7 @@ export const PosTerminal: React.FC = () => {
                             activeAutoGame.durationMinutes,
                             activeAutoGame.isUnlimited
                           )}{' '}
-                          (Auto-added · Starts on Print)
+                          +{CRASH_BUFFER_MINUTES}m buffer ({activeAutoGame.durationMinutes + CRASH_BUFFER_MINUTES}m · Starts on Print)
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -1524,7 +1541,7 @@ export const PosTerminal: React.FC = () => {
                         activeAutoGame.durationMinutes,
                         activeAutoGame.isUnlimited
                       )}
-                      )
+                      +{CRASH_BUFFER_MINUTES}m)
                     </span>
                     <span className="font-mono text-sm font-bold theme-accent-text tabular-nums">
                       {formatBDT(activeAutoGame.price)}
@@ -1865,10 +1882,9 @@ export const PosTerminal: React.FC = () => {
                       : 'Now'}
                   </span>
                   <span>
-                    {formatDurationText(
-                      autoPrintPayload.booking.durationMinutes,
-                      autoPrintPayload.booking.isUnlimited
-                    )}
+                    {autoPrintPayload.booking.isUnlimited
+                      ? 'Unlimited'
+                      : `${formatDurationText(autoPrintPayload.booking.durationMinutes, false)} (+${CRASH_BUFFER_MINUTES}m)`}
                   </span>
                 </div>
               </div>

@@ -544,8 +544,9 @@ export const PublicWebsite: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {stations.map((st) => {
               const timer = getStationTimerState(st, nowMs);
-              const isAvail = st.status === 'AVAILABLE';
-              const isRunning = st.status === 'RUNNING';
+              const isAutoExpired = st.status === 'RUNNING' && !st.isUnlimited && timer.isTimeCompleted;
+              const isAvail = st.status === 'AVAILABLE' || isAutoExpired;
+              const isRunning = st.status === 'RUNNING' && !isAutoExpired;
               const isPaused = st.status === 'PAUSED';
               const isMaint = st.status === 'MAINTENANCE';
 
@@ -577,7 +578,7 @@ export const PublicWebsite: React.FC = () => {
                             : 'text-red-600'
                         }`}
                       >
-                        {st.status}
+                        {isAvail ? 'AVAILABLE' : st.status}
                       </span>
                     </div>
 

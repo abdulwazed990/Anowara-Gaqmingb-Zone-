@@ -10,6 +10,7 @@ import type {
 } from '../types/index.ts';
 
 export const ADMIN_OWNER_USERNAME = 'admingaming';
+export const CRASH_BUFFER_MINUTES = 5;
 
 export function extractDisplayUsername(usernameOrEmail: string): string {
   const clean = (usernameOrEmail || '').trim().toLowerCase();

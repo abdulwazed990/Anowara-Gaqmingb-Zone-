@@ -5,6 +5,7 @@ import type {
   PublicSettings,
   Station,
 } from '../types';
+import { CRASH_BUFFER_MINUTES } from './defaults';
 
 export const DURATION_PRESETS = [
   { label: '30 Minutes', shortLabel: '30m', minutes: 30, isUnlimited: false },
@@ -102,18 +103,12 @@ export function calculateBillableGamingCharge(
   const elapsedMinutes = Math.max(1, Math.ceil(elapsedActiveMs / 60000));
 
   if (!isUnlimited && bookedDurationMinutes > 0) {
-    const bookedCharge = calculateBookedGamingCharge(
+    return calculateBookedGamingCharge(
       bookedDurationMinutes,
       false,
       halfHourRate,
       hourlyRate
     );
-    if (elapsedMinutes <= bookedDurationMinutes + 2) {
-      return bookedCharge;
-    }
-    const extraMinutes = elapsedMinutes - bookedDurationMinutes;
-    const billedExtra = applyRoundingPolicy(extraMinutes, policy);
-    return bookedCharge + Math.round((billedExtra / 60) * hourlyRate);
   }
 
   // Unlimited session: always charge real billable time (never free)
@@ -150,7 +145,10 @@ export function getStationTimerState(station: Station, nowMs: number): StationTi
   ) {
     return {
       elapsedActiveMs: 0,
-      remainingMs: station.bookedDurationMinutes * 60000,
+      remainingMs:
+        station.bookedDurationMinutes > 0
+          ? (station.bookedDurationMinutes + CRASH_BUFFER_MINUTES) * 60000
+          : 0,
       isTimeCompleted: false,
       expectedEndMs: null,
     };
@@ -171,7 +169,7 @@ export function getStationTimerState(station: Station, nowMs: number): StationTi
     };
   }
 
-  const totalBookedMs = station.bookedDurationMinutes * 60000;
+  const totalBookedMs = (station.bookedDurationMinutes + CRASH_BUFFER_MINUTES) * 60000;
   const remainingMs = Math.max(0, totalBookedMs - elapsedActiveMs);
   const expectedEndMs = startedAt + pausedOffset + totalBookedMs;
   const isTimeCompleted =

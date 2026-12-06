@@ -18,6 +18,7 @@ import {
   getStationTimerState,
 } from '../../lib/utils';
 import type { Booking } from '../../types';
+import { CRASH_BUFFER_MINUTES } from '../../lib/defaults';
 import { PrintModal } from '../PrintModal';
 
 export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoToPos }) => {
@@ -70,9 +71,11 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
         {stations.map((st) => {
           const booking = bookings.find((b) => b.id === st.currentBookingId);
           const timer = getStationTimerState(st, nowMs);
+          const isAutoExpired = st.status === 'RUNNING' && !st.isUnlimited && timer.isTimeCompleted;
           const isOccupied =
-            st.status === 'RUNNING' || st.status === 'PAUSED' || st.status === 'COMPLETED';
-          const isTimeCompleted = timer.isTimeCompleted;
+            !isAutoExpired &&
+            (st.status === 'RUNNING' || st.status === 'PAUSED' || st.status === 'COMPLETED');
+          const isTimeCompleted = timer.isTimeCompleted && !isAutoExpired;
 
           const liveCharge = isOccupied
             ? calculateBillableGamingCharge(
@@ -106,7 +109,7 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
                     className={`text-xs font-bold tracking-wide whitespace-nowrap ${
                       isTimeCompleted
                         ? 'text-red-600'
-                        : st.status === 'AVAILABLE'
+                        : st.status === 'AVAILABLE' || isAutoExpired
                         ? 'text-emerald-700'
                         : st.status === 'RUNNING'
                         ? 'theme-accent-text'
@@ -115,7 +118,11 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
                         : 'text-slate-600'
                     }`}
                   >
-                    {isTimeCompleted ? 'TIME COMPLETED' : st.status}
+                    {isTimeCompleted
+                      ? 'TIME COMPLETED'
+                      : isAutoExpired
+                      ? 'AVAILABLE'
+                      : st.status}
                   </span>
                 </div>
 
@@ -123,26 +130,28 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
                   <div className="flex justify-between">
                     <span className="text-slate-500">Current Player</span>
                     <span className="font-semibold text-slate-900">
-                      {booking?.customerName || '—'}
+                      {isOccupied ? booking?.customerName || '—' : '—'}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500">Selected Game</span>
                     <span className="text-slate-800 truncate max-w-[170px]">
-                      {st.selectedGameName || '—'}
+                      {isOccupied ? st.selectedGameName || '—' : '—'}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500">Start Time</span>
                     <span className="font-mono text-slate-800">
-                      {st.startedAtMs ? formatClockTime(st.startedAtMs) : '—'}
+                      {isOccupied && st.startedAtMs ? formatClockTime(st.startedAtMs) : '—'}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500">Booked Duration</span>
                     <span className="text-slate-800">
                       {isOccupied
-                        ? formatDurationText(st.bookedDurationMinutes, st.isUnlimited)
+                        ? st.isUnlimited
+                          ? 'Unlimited'
+                          : `${formatDurationText(st.bookedDurationMinutes, false)} (+${CRASH_BUFFER_MINUTES}m)`
                         : '—'}
                     </span>
                   </div>
@@ -171,7 +180,7 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
                   <div className="flex justify-between">
                     <span className="text-slate-500">Booking Status</span>
                     <span className="text-slate-800 font-medium">
-                      {booking?.status || 'AVAILABLE'}
+                      {isOccupied ? booking?.status || 'AVAILABLE' : 'AVAILABLE'}
                     </span>
                   </div>
                 </div>

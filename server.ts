@@ -8,6 +8,7 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import {
   ADMIN_OWNER_USERNAME,
   ALL_PERMISSIONS,
+  CRASH_BUFFER_MINUTES,
   DEFAULT_ADMIN_SETTINGS,
   DEFAULT_GAMES,
   DEFAULT_MEDIA,
@@ -258,18 +259,12 @@ function calculateBillableGamingCharge(
 ): number {
   const elapsedMinutes = Math.max(1, Math.ceil(elapsedActiveMs / 60000));
   if (!isUnlimited && bookedDurationMinutes > 0) {
-    const bookedCharge = calculateBookedGamingCharge(
+    return calculateBookedGamingCharge(
       bookedDurationMinutes,
       false,
       halfHourRate,
       hourlyRate
     );
-    if (elapsedMinutes <= bookedDurationMinutes + 2) {
-      return bookedCharge;
-    }
-    const extraMinutes = elapsedMinutes - bookedDurationMinutes;
-    const billedExtra = applyRoundingPolicy(extraMinutes, policy);
-    return bookedCharge + Math.round((billedExtra / 60) * hourlyRate);
   }
   const billableMins = applyRoundingPolicy(elapsedMinutes, policy);
   if (billableMins === 30) return Math.round(halfHourRate);
@@ -504,6 +499,66 @@ function upsertCustomerInMemory(data: PersistedDatabase, name: string, phone: st
   return found;
 }
 
+function releaseExpiredStationsInMemory(data: PersistedDatabase, nowMs = Date.now()): boolean {
+  let changed = false;
+  for (const station of data.stations) {
+    if (
+      station.status !== 'RUNNING' ||
+      station.isUnlimited ||
+      !station.bookedDurationMinutes ||
+      station.bookedDurationMinutes <= 0
+    ) {
+      continue;
+    }
+    const totalAllowedMs = (station.bookedDurationMinutes + CRASH_BUFFER_MINUTES) * 60000;
+    const elapsedActiveMs = getElapsedActiveMs(station, nowMs);
+    if (elapsedActiveMs < totalAllowedMs) {
+      continue;
+    }
+
+    const booking = data.bookings.find((b) => b.id === station.currentBookingId);
+    if (booking) {
+      const endMs =
+        (station.startedAtMs || nowMs) + (station.accumulatedPausedMs || 0) + totalAllowedMs;
+      booking.status = 'COMPLETED';
+      booking.endedAtMs = booking.endedAtMs || endMs;
+      if ((booking.prepaidGamingAmount || 0) > 0) {
+        booking.gamingCharge = Math.max(booking.gamingCharge || 0, booking.prepaidGamingAmount || 0);
+        booking.paymentStatus = 'PAID';
+      }
+      booking.alarmAcknowledged = true;
+      booking.updatedAt = nowMs;
+      data.availabilitySlots = data.availabilitySlots.filter(
+        (s) => s.id !== `slot_${booking.id}`
+      );
+    }
+
+    appendActivityLog(
+      data,
+      'system',
+      'SYSTEM',
+      'AUTO_COMPLETE_SESSION',
+      'station',
+      station.id,
+      `Auto-completed ${station.name} after ${station.bookedDurationMinutes}+${CRASH_BUFFER_MINUTES}m timer ended`
+    );
+
+    station.status = 'AVAILABLE';
+    station.currentBookingId = '';
+    station.selectedGameId = '';
+    station.selectedGameName = '';
+    station.startedAtMs = 0;
+    station.pausedAtMs = 0;
+    station.accumulatedPausedMs = 0;
+    station.bookedDurationMinutes = 0;
+    station.isUnlimited = false;
+    station.alarmAcknowledged = true;
+    station.updatedAt = nowMs;
+    changed = true;
+  }
+  return changed;
+}
+
 export async function createApp(): Promise<Express> {
   loadDatabase();
 
@@ -525,6 +580,9 @@ export async function createApp(): Promise<Express> {
   // Public customer website data feed
   app.get('/api/public/state', (_req, res) => {
     const data = loadDatabase();
+    if (releaseExpiredStationsInMemory(data)) {
+      saveDatabase(data);
+    }
     res.json({
       publicSettings: data.publicSettings,
       stations: [...data.stations].sort((a, b) => a.stationNumber - b.stationNumber),
@@ -852,6 +910,9 @@ export async function createApp(): Promise<Express> {
   // Full Admin Operational State
   app.get('/api/admin/state', requireAdminSession, (req, res) => {
     const data = loadDatabase();
+    if (releaseExpiredStationsInMemory(data)) {
+      saveDatabase(data);
+    }
     const actor = getActorFromReq(req);
     res.json({
       publicSettings: data.publicSettings,
@@ -882,6 +943,9 @@ export async function createApp(): Promise<Express> {
     }
 
     const data = loadDatabase();
+    if (releaseExpiredStationsInMemory(data)) {
+      saveDatabase(data);
+    }
     const station = data.stations.find((s) => s.id === req.params.id);
     if (!station) {
       res.status(404).json({ error: 'Station not found.' });
@@ -999,7 +1063,7 @@ export async function createApp(): Promise<Express> {
       stationId: station.id,
       bookingDate: today,
       startTimeSlot,
-      durationMinutes: durationMinutes > 0 ? durationMinutes : 120,
+      durationMinutes: durationMinutes > 0 ? durationMinutes + CRASH_BUFFER_MINUTES : 120,
       status: 'RUNNING',
       updatedAt: nowMs,
     };
@@ -1257,6 +1321,9 @@ export async function createApp(): Promise<Express> {
     }
 
     const data = loadDatabase();
+    if (releaseExpiredStationsInMemory(data)) {
+      saveDatabase(data);
+    }
     const customerName = String(req.body?.customerName || 'Walk-in Customer').trim() || 'Walk-in Customer';
     const customerPhone = String(req.body?.customerPhone || '').trim();
     const stationId = typeof req.body?.stationId === 'string' ? req.body.stationId : '';
@@ -1440,7 +1507,7 @@ export async function createApp(): Promise<Express> {
         stationId: station.id,
         bookingDate: today,
         startTimeSlot,
-        durationMinutes: startDuration > 0 ? startDuration : 120,
+        durationMinutes: startDuration > 0 ? startDuration + CRASH_BUFFER_MINUTES : 120,
         status: 'RUNNING',
         updatedAt: nowMs,
       });
