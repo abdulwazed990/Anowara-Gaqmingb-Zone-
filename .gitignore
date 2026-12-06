@@ -8,4 +8,5 @@ coverage/
 !.env.example
 .anowara-staff-hashes.json
 .anowara-data.json
+.anowara-data.backup.json
 .anowara-session-secret

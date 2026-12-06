@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActivityLog,
   AdminSettings,
@@ -31,6 +31,57 @@ import { alarmAudio, getStationTimerState } from '../lib/utils';
 
 const VALID_THEMES: AppThemeId[] = ['light', 'gta', 'fifa26', 'tekken6'];
 const SESSION_STORAGE_KEY = 'agz_staff_token';
+const AGZ_VAULT_STORAGE_KEY = 'agz_shop_vault_v1';
+
+interface AdminStatePayload {
+  isFreshEmptySeed?: boolean;
+  publicSettings?: PublicSettings;
+  adminSettings?: AdminSettings;
+  stations?: Station[];
+  games?: Game[];
+  products?: Product[];
+  availabilitySlots?: AvailabilitySlot[];
+  mediaGallery?: MediaAsset[];
+  bookings?: Booking[];
+  customers?: Customer[];
+  invoices?: Invoice[];
+  inventoryTransactions?: InventoryTransaction[];
+  cashMovements?: CashMovement[];
+  businessDays?: BusinessDay[];
+  staffList?: StaffMember[];
+  activityLogs?: ActivityLog[];
+}
+
+function payloadHasOperationalData(data: AdminStatePayload): boolean {
+  return Boolean(
+    (data.bookings && data.bookings.length > 0) ||
+      (data.invoices && data.invoices.length > 0) ||
+      (data.businessDays && data.businessDays.length > 0) ||
+      (data.cashMovements && data.cashMovements.length > 0) ||
+      (data.customers && data.customers.length > 0) ||
+      (data.stations && data.stations.some((s) => s.status !== 'AVAILABLE'))
+  );
+}
+
+function readLocalShopVault(): AdminStatePayload | null {
+  try {
+    const raw = window.localStorage.getItem(AGZ_VAULT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AdminStatePayload;
+    return payloadHasOperationalData(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalShopVault(data: AdminStatePayload): void {
+  if (!payloadHasOperationalData(data)) return;
+  try {
+    window.localStorage.setItem(AGZ_VAULT_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore quota errors cleanly
+  }
+}
 
 function isValidTheme(val: unknown): val is AppThemeId {
   return typeof val === 'string' && VALID_THEMES.includes(val as AppThemeId);
@@ -209,7 +260,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [userSelectedTheme]);
 
-  // Fetch authenticated admin operational collections
+  const restoringVaultRef = useRef(false);
+
+  const applyAdminPayload = useCallback((data: AdminStatePayload) => {
+    if (data.publicSettings) setPublicSettings({ ...DEFAULT_PUBLIC_SETTINGS, ...data.publicSettings });
+    if (data.adminSettings) setAdminSettings({ ...DEFAULT_ADMIN_SETTINGS, ...data.adminSettings });
+    if (Array.isArray(data.stations)) setStations(data.stations);
+    if (Array.isArray(data.games)) setGames(data.games);
+    if (Array.isArray(data.products)) setProducts(data.products);
+    if (Array.isArray(data.availabilitySlots)) setAvailabilitySlots(data.availabilitySlots);
+    if (Array.isArray(data.mediaGallery)) setMediaGallery(data.mediaGallery);
+    if (Array.isArray(data.bookings)) setBookings(data.bookings);
+    if (Array.isArray(data.customers)) setCustomers(data.customers);
+    if (Array.isArray(data.invoices)) setInvoices(data.invoices);
+    if (Array.isArray(data.inventoryTransactions)) setInventoryTransactions(data.inventoryTransactions);
+    if (Array.isArray(data.cashMovements)) setCashMovements(data.cashMovements);
+    if (Array.isArray(data.businessDays)) setBusinessDays(data.businessDays);
+    if (Array.isArray(data.staffList)) setStaffList(data.staffList);
+    if (Array.isArray(data.activityLogs)) setActivityLogs(data.activityLogs);
+  }, []);
+
+  // Fetch authenticated admin operational collections (with automatic vault recovery on fresh server restart/redeploy)
   const fetchAdminState = useCallback(
     async (tokenOverride?: string | null) => {
       const token = tokenOverride !== undefined ? tokenOverride : adminSessionToken;
@@ -224,43 +295,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         if (!res.ok) return;
-        const data = (await res.json()) as {
-          publicSettings?: PublicSettings;
-          adminSettings?: AdminSettings;
-          stations?: Station[];
-          games?: Game[];
-          products?: Product[];
-          availabilitySlots?: AvailabilitySlot[];
-          mediaGallery?: MediaAsset[];
-          bookings?: Booking[];
-          customers?: Customer[];
-          invoices?: Invoice[];
-          inventoryTransactions?: InventoryTransaction[];
-          cashMovements?: CashMovement[];
-          businessDays?: BusinessDay[];
-          staffList?: StaffMember[];
-          activityLogs?: ActivityLog[];
-        };
-        if (data.publicSettings) setPublicSettings({ ...DEFAULT_PUBLIC_SETTINGS, ...data.publicSettings });
-        if (data.adminSettings) setAdminSettings({ ...DEFAULT_ADMIN_SETTINGS, ...data.adminSettings });
-        if (Array.isArray(data.stations)) setStations(data.stations);
-        if (Array.isArray(data.games)) setGames(data.games);
-        if (Array.isArray(data.products)) setProducts(data.products);
-        if (Array.isArray(data.availabilitySlots)) setAvailabilitySlots(data.availabilitySlots);
-        if (Array.isArray(data.mediaGallery)) setMediaGallery(data.mediaGallery);
-        if (Array.isArray(data.bookings)) setBookings(data.bookings);
-        if (Array.isArray(data.customers)) setCustomers(data.customers);
-        if (Array.isArray(data.invoices)) setInvoices(data.invoices);
-        if (Array.isArray(data.inventoryTransactions)) setInventoryTransactions(data.inventoryTransactions);
-        if (Array.isArray(data.cashMovements)) setCashMovements(data.cashMovements);
-        if (Array.isArray(data.businessDays)) setBusinessDays(data.businessDays);
-        if (Array.isArray(data.staffList)) setStaffList(data.staffList);
-        if (Array.isArray(data.activityLogs)) setActivityLogs(data.activityLogs);
+        const data = (await res.json()) as AdminStatePayload;
+
+        if (data.isFreshEmptySeed && !restoringVaultRef.current) {
+          const localVault = readLocalShopVault();
+          if (localVault) {
+            restoringVaultRef.current = true;
+            try {
+              const restoreRes = await fetch('/api/admin/vault/restore', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ snapshot: localVault }),
+              });
+              if (restoreRes.ok) {
+                const restored = (await restoreRes.json()) as AdminStatePayload;
+                applyAdminPayload(restored);
+                writeLocalShopVault(restored);
+                return;
+              }
+            } finally {
+              restoringVaultRef.current = false;
+            }
+          }
+        }
+
+        applyAdminPayload(data);
+        writeLocalShopVault(data);
       } catch {
         // Retry on next interval
       }
     },
-    [adminSessionToken, persistSessionToken]
+    [adminSessionToken, persistSessionToken, applyAdminPayload]
   );
 
   const refreshState = useCallback(async () => {

@@ -303,7 +303,7 @@ export const PosTerminal: React.FC = () => {
     stationIsOccupied &&
       includeActiveStationBill &&
       selectedStation?.status !== 'COMPLETED' &&
-      alreadyPaidGamingAmount > 0 &&
+      (alreadyPaidGamingAmount > 0 || cart.length > 0) &&
       keepStationRunningOnFoodCheckout
   );
 
@@ -1278,7 +1278,7 @@ export const PosTerminal: React.FC = () => {
                       </label>
 
                       {includeActiveStationBill &&
-                        alreadyPaidGamingAmount > 0 &&
+                        (alreadyPaidGamingAmount > 0 || cart.length > 0) &&
                         selectedStation?.status !== 'COMPLETED' && (
                           <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-50/60 border border-emerald-200 text-[11px] font-semibold text-emerald-800 cursor-pointer">
                             <input
@@ -1516,7 +1516,7 @@ export const PosTerminal: React.FC = () => {
                     </label>
 
                     {includeActiveStationBill &&
-                      alreadyPaidGamingAmount > 0 &&
+                      (alreadyPaidGamingAmount > 0 || cart.length > 0) &&
                       selectedStation?.status !== 'COMPLETED' && (
                         <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-50/60 border border-emerald-200 text-[11px] font-semibold text-emerald-800 cursor-pointer">
                           <input

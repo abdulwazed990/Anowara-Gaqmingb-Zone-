@@ -46,6 +46,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const STORAGE_DIR = process.env.VERCEL ? os.tmpdir() : process.cwd();
 const HASH_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-staff-hashes.json');
 const DATA_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-data.json');
+const BACKUP_DATA_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-data.backup.json');
 const SESSION_SECRET_PATH = path.resolve(STORAGE_DIR, '.anowara-session-secret');
 
 function resolveSessionSecret(): string {
@@ -332,48 +333,87 @@ function buildSeedDatabase(): PersistedDatabase {
 
 let dbCache: PersistedDatabase | null = null;
 
+function hasOperationalData(data: PersistedDatabase): boolean {
+  return Boolean(
+    data.bookings.length > 0 ||
+      data.invoices.length > 0 ||
+      data.businessDays.length > 0 ||
+      data.cashMovements.length > 0 ||
+      data.customers.length > 0 ||
+      data.stations.some((s) => s.status !== 'AVAILABLE')
+  );
+}
+
+function hydratePersistedDatabase(parsed: Partial<PersistedDatabase>): PersistedDatabase {
+  const seed = buildSeedDatabase();
+  return {
+    publicSettings: { ...seed.publicSettings, ...(parsed.publicSettings || {}) },
+    adminSettings: { ...seed.adminSettings, ...(parsed.adminSettings || {}) },
+    stations:
+      Array.isArray(parsed.stations) && parsed.stations.length === 6 ? parsed.stations : seed.stations,
+    games: Array.isArray(parsed.games) ? parsed.games : seed.games,
+    products: Array.isArray(parsed.products) ? parsed.products : seed.products,
+    availabilitySlots: Array.isArray(parsed.availabilitySlots) ? parsed.availabilitySlots : [],
+    mediaGallery: Array.isArray(parsed.mediaGallery) ? parsed.mediaGallery : seed.mediaGallery,
+    bookings: Array.isArray(parsed.bookings) ? parsed.bookings : [],
+    customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+    inventoryTransactions: Array.isArray(parsed.inventoryTransactions)
+      ? parsed.inventoryTransactions
+      : [],
+    cashMovements: Array.isArray(parsed.cashMovements) ? parsed.cashMovements : [],
+    businessDays: Array.isArray(parsed.businessDays) ? parsed.businessDays : [],
+    staffList:
+      Array.isArray(parsed.staffList) && parsed.staffList.length > 0 ? parsed.staffList : seed.staffList,
+    activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
+  };
+}
+
 function loadDatabase(): PersistedDatabase {
   if (dbCache) return dbCache;
-  try {
-    if (fs.existsSync(DATA_STORE_PATH)) {
-      const raw = fs.readFileSync(DATA_STORE_PATH, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PersistedDatabase>;
-      const seed = buildSeedDatabase();
-      dbCache = {
-        publicSettings: { ...seed.publicSettings, ...(parsed.publicSettings || {}) },
-        adminSettings: { ...seed.adminSettings, ...(parsed.adminSettings || {}) },
-        stations: Array.isArray(parsed.stations) && parsed.stations.length === 6 ? parsed.stations : seed.stations,
-        games: Array.isArray(parsed.games) ? parsed.games : seed.games,
-        products: Array.isArray(parsed.products) ? parsed.products : seed.products,
-        availabilitySlots: Array.isArray(parsed.availabilitySlots) ? parsed.availabilitySlots : [],
-        mediaGallery: Array.isArray(parsed.mediaGallery) ? parsed.mediaGallery : seed.mediaGallery,
-        bookings: Array.isArray(parsed.bookings) ? parsed.bookings : [],
-        customers: Array.isArray(parsed.customers) ? parsed.customers : [],
-        invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
-        inventoryTransactions: Array.isArray(parsed.inventoryTransactions) ? parsed.inventoryTransactions : [],
-        cashMovements: Array.isArray(parsed.cashMovements) ? parsed.cashMovements : [],
-        businessDays: Array.isArray(parsed.businessDays) ? parsed.businessDays : [],
-        staffList:
-          Array.isArray(parsed.staffList) && parsed.staffList.length > 0
-            ? parsed.staffList
-            : seed.staffList,
-        activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
-      };
-      return dbCache;
+  for (const candidatePath of [DATA_STORE_PATH, BACKUP_DATA_STORE_PATH]) {
+    try {
+      if (fs.existsSync(candidatePath)) {
+        const raw = fs.readFileSync(candidatePath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<PersistedDatabase>;
+        dbCache = hydratePersistedDatabase(parsed);
+        return dbCache;
+      }
+    } catch (err) {
+      console.error(`Failed loading ${candidatePath}:`, err);
     }
-  } catch (err) {
-    console.error('Failed loading .anowara-data.json, initializing fresh defaults:', err);
   }
   dbCache = buildSeedDatabase();
   saveDatabase(dbCache);
   return dbCache;
 }
 
+function writeAtomicJsonFile(filePath: string, serialized: string): void {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, serialized, { mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup errors
+    }
+    throw err;
+  }
+}
+
 function saveDatabase(data: PersistedDatabase): void {
   dbCache = data;
-  const tmpPath = `${DATA_STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { mode: 0o600 });
-  fs.renameSync(tmpPath, DATA_STORE_PATH);
+  try {
+    const serialized = JSON.stringify(data, null, 2);
+    writeAtomicJsonFile(DATA_STORE_PATH, serialized);
+    if (hasOperationalData(data)) {
+      writeAtomicJsonFile(BACKUP_DATA_STORE_PATH, serialized);
+    }
+  } catch (err) {
+    console.error('Failed saving database file (in-memory state kept):', err);
+  }
 }
 
 function appendActivityLog(
@@ -914,7 +954,9 @@ export async function createApp(): Promise<Express> {
       saveDatabase(data);
     }
     const actor = getActorFromReq(req);
+    const hasOps = hasOperationalData(data);
     res.json({
+      isFreshEmptySeed: !hasOps,
       publicSettings: data.publicSettings,
       adminSettings: data.adminSettings,
       stations: [...data.stations].sort((a, b) => a.stationNumber - b.stationNumber),
@@ -931,6 +973,77 @@ export async function createApp(): Promise<Express> {
       staffList: actor.role === 'SUPER_ADMIN' ? data.staffList : [],
       activityLogs:
         actor.role === 'SUPER_ADMIN' || actor.role === 'MANAGER' ? data.activityLogs : [],
+    });
+  });
+
+  // Auto-restore operational state (running stations, bookings, invoices, cash, shifts) when server boots empty after redeploy/restart
+  app.post('/api/admin/vault/restore', requireAdminSession, (req, res) => {
+    const actor = getActorFromReq(req);
+    const current = loadDatabase();
+    const force = Boolean(req.body?.force) && actor.role === 'SUPER_ADMIN';
+    if (hasOperationalData(current) && !force) {
+      res.json({
+        restored: false,
+        isFreshEmptySeed: false,
+        publicSettings: current.publicSettings,
+        adminSettings: current.adminSettings,
+        stations: [...current.stations].sort((a, b) => a.stationNumber - b.stationNumber),
+        games: current.games,
+        products: current.products,
+        availabilitySlots: current.availabilitySlots,
+        mediaGallery: current.mediaGallery,
+        bookings: current.bookings,
+        customers: current.customers,
+        invoices: current.invoices,
+        inventoryTransactions: current.inventoryTransactions,
+        cashMovements: current.cashMovements,
+        businessDays: current.businessDays,
+        staffList: actor.role === 'SUPER_ADMIN' ? current.staffList : [],
+        activityLogs:
+          actor.role === 'SUPER_ADMIN' || actor.role === 'MANAGER' ? current.activityLogs : [],
+      });
+      return;
+    }
+
+    const incoming = (req.body?.snapshot || {}) as Partial<PersistedDatabase>;
+    const hydrated = hydratePersistedDatabase({
+      ...incoming,
+      staffList: current.staffList,
+    });
+    if (!hasOperationalData(hydrated)) {
+      res.status(400).json({ error: 'Snapshot contains no operational records to restore.' });
+      return;
+    }
+    releaseExpiredStationsInMemory(hydrated);
+    appendActivityLog(
+      hydrated,
+      actor.username,
+      actor.role,
+      'AUTO_RESTORE_VAULT',
+      'system',
+      'vault',
+      'Automatically restored active stations, invoices, and daily register after server restart/redeploy.'
+    );
+    saveDatabase(hydrated);
+    res.json({
+      restored: true,
+      isFreshEmptySeed: false,
+      publicSettings: hydrated.publicSettings,
+      adminSettings: hydrated.adminSettings,
+      stations: [...hydrated.stations].sort((a, b) => a.stationNumber - b.stationNumber),
+      games: hydrated.games,
+      products: hydrated.products,
+      availabilitySlots: hydrated.availabilitySlots,
+      mediaGallery: hydrated.mediaGallery,
+      bookings: hydrated.bookings,
+      customers: hydrated.customers,
+      invoices: hydrated.invoices,
+      inventoryTransactions: hydrated.inventoryTransactions,
+      cashMovements: hydrated.cashMovements,
+      businessDays: hydrated.businessDays,
+      staffList: actor.role === 'SUPER_ADMIN' ? hydrated.staffList : [],
+      activityLogs:
+        actor.role === 'SUPER_ADMIN' || actor.role === 'MANAGER' ? hydrated.activityLogs : [],
     });
   });
 
