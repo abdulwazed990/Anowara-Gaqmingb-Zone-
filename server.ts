@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,6 +8,7 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import {
   ADMIN_OWNER_USERNAME,
   ALL_PERMISSIONS,
+  calculateEarlyCancelSettlement,
   CRASH_BUFFER_MINUTES,
   DEFAULT_ADMIN_SETTINGS,
   DEFAULT_GAMES,
@@ -42,6 +43,23 @@ import type {
   Station,
 } from './src/types/index.ts';
 
+function loadDotEnvIfMissingOrEmpty(): void {
+  try {
+    const envPath = path.resolve(process.cwd(), '.env');
+    if (!fs.existsSync(envPath)) return;
+    const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!process.env[key] && value) {
+        process.env[key] = value;
+      }
+    }
+  } catch {
+    // Non-fatal if .env cannot be read
+  }
+}
+
+loadDotEnvIfMissingOrEmpty();
+
 const PORT = Number(process.env.PORT) || 3000;
 const STORAGE_DIR = process.env.VERCEL ? os.tmpdir() : process.cwd();
 const HASH_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-staff-hashes.json');
@@ -50,13 +68,23 @@ const BACKUP_DATA_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-data.backup.j
 const SESSION_SECRET_PATH = path.resolve(STORAGE_DIR, '.anowara-session-secret');
 
 function resolveSessionSecret(): string {
-  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
-    return process.env.SESSION_SECRET;
+  const explicitSecret = process.env.SESSION_SECRET?.trim();
+  if (explicitSecret && explicitSecret.length >= 16) {
+    return explicitSecret;
   }
-  if (process.env.ADMIN_PASSCODE && process.env.ADMIN_USERNAME) {
+  const envPass = process.env.ADMIN_PASSCODE;
+  if (envPass && envPass.length >= 4) {
+    const envUser = normalizeUsername(process.env.ADMIN_USERNAME) || 'anowara-admin';
     return crypto
-      .createHmac('sha256', process.env.ADMIN_PASSCODE)
-      .update(`${process.env.ADMIN_USERNAME}:anowara-session-v1`)
+      .createHmac('sha256', envPass)
+      .update(`${envUser}:anowara-session-v1`)
+      .digest('hex');
+  }
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (geminiKey && geminiKey.length >= 16 && geminiKey !== 'MY_GEMINI_API_KEY') {
+    return crypto
+      .createHmac('sha256', geminiKey)
+      .update('anowara-gemini-derived-session-v1')
       .digest('hex');
   }
   try {
@@ -1423,6 +1451,229 @@ export async function createApp(): Promise<Express> {
     );
     saveDatabase(data);
     res.json({ ok: true, status: nextStatus });
+  });
+
+  // Move / change active session to another FREE station
+  app.post('/api/admin/stations/:id/move', requireAdminSession, (req, res) => {
+    const actor = getActorFromReq(req);
+    if (!hasStaffPermission(actor.profile, actor.role, 'stations') && !hasStaffPermission(actor.profile, actor.role, 'pos')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+
+    const data = loadDatabase();
+    if (releaseExpiredStationsInMemory(data)) {
+      saveDatabase(data);
+    }
+    const source = data.stations.find((s) => s.id === req.params.id);
+    const targetStationId = String(req.body?.targetStationId || '').trim();
+    const target = data.stations.find((s) => s.id === targetStationId);
+
+    if (!source || !target) {
+      res.status(404).json({ error: 'Source or target station not found.' });
+      return;
+    }
+    if (source.id === target.id) {
+      res.status(400).json({ error: 'Please pick a different station.' });
+      return;
+    }
+    if (source.status !== 'RUNNING' && source.status !== 'PAUSED') {
+      res.status(409).json({ error: `${source.name} has no active running or paused session to move.` });
+      return;
+    }
+    if (target.status !== 'AVAILABLE') {
+      res.status(409).json({ error: `${target.name} is not free right now (${target.status}).` });
+      return;
+    }
+
+    const nowMs = Date.now();
+    target.status = source.status;
+    target.currentBookingId = source.currentBookingId;
+    target.selectedGameId = source.selectedGameId;
+    target.selectedGameName = source.selectedGameName;
+    target.startedAtMs = source.startedAtMs;
+    target.pausedAtMs = source.pausedAtMs;
+    target.accumulatedPausedMs = source.accumulatedPausedMs;
+    target.bookedDurationMinutes = source.bookedDurationMinutes;
+    target.isUnlimited = source.isUnlimited;
+    target.hourlyRate = source.hourlyRate;
+    target.alarmAcknowledged = source.alarmAcknowledged;
+    target.updatedAt = nowMs;
+
+    const booking = data.bookings.find((b) => b.id === source.currentBookingId);
+    if (booking) {
+      booking.stationId = target.id;
+      booking.stationNumber = target.stationNumber;
+      booking.updatedAt = nowMs;
+
+      const slot = data.availabilitySlots.find((sl) => sl.id === `slot_${booking.id}`);
+      if (slot) {
+        slot.stationId = target.id;
+        slot.updatedAt = nowMs;
+      }
+
+      const masterInvoice = data.invoices.find(
+        (inv) => inv.bookingId === booking.id && inv.paymentStatus !== 'REFUNDED'
+      );
+      if (masterInvoice) {
+        masterInvoice.stationNumber = target.stationNumber;
+        const gamingItem = masterInvoice.items.find((it) => it.type === 'GAMING');
+        if (gamingItem) {
+          gamingItem.name = `${target.name} — ${target.selectedGameName || booking.gameName || 'PlayStation Session'}`;
+        }
+      }
+    }
+
+    source.status = 'AVAILABLE';
+    source.currentBookingId = '';
+    source.selectedGameId = '';
+    source.selectedGameName = '';
+    source.startedAtMs = 0;
+    source.pausedAtMs = 0;
+    source.accumulatedPausedMs = 0;
+    source.bookedDurationMinutes = 0;
+    source.isUnlimited = false;
+    source.alarmAcknowledged = true;
+    source.updatedAt = nowMs;
+
+    appendActivityLog(
+      data,
+      actor.username,
+      actor.role,
+      'MOVE_STATION',
+      'station',
+      target.id,
+      `Moved active session from ${source.name} to ${target.name} (${booking?.customerName || 'Player'})`
+    );
+    saveDatabase(data);
+    res.json({ ok: true, targetStationId: target.id });
+  });
+
+  // Cancel active session early with pro-rata time charge & unused cash refund
+  app.post('/api/admin/stations/:id/cancel-refund', requireAdminSession, (req, res) => {
+    const actor = getActorFromReq(req);
+    if (!hasStaffPermission(actor.profile, actor.role, 'stations') && !hasStaffPermission(actor.profile, actor.role, 'pos')) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+
+    const data = loadDatabase();
+    const station = data.stations.find((s) => s.id === req.params.id);
+    if (!station) {
+      res.status(404).json({ error: 'Station not found.' });
+      return;
+    }
+    if (station.status !== 'RUNNING' && station.status !== 'PAUSED' && station.status !== 'COMPLETED') {
+      res.status(409).json({ error: `${station.name} is already free.` });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const elapsedActiveMs = getElapsedActiveMs(station, nowMs);
+    const booking = data.bookings.find((b) => b.id === station.currentBookingId);
+    const masterInvoice = booking
+      ? data.invoices.find((inv) => inv.bookingId === booking.id && inv.paymentStatus !== 'REFUNDED')
+      : undefined;
+
+    const paidGamingAmount = booking?.prepaidGamingAmount || masterInvoice?.gamingCharge || 0;
+    const settlement = calculateEarlyCancelSettlement({
+      elapsedActiveMs,
+      bookedDurationMinutes: station.bookedDurationMinutes,
+      isUnlimited: station.isUnlimited,
+      paidGamingAmount,
+      halfHourRate: data.publicSettings.halfHourRate,
+      hourlyRate: data.publicSettings.hourlyRate,
+    });
+
+    const hasCustomKept =
+      req.body?.customKeptGamingCharge !== undefined &&
+      req.body?.customKeptGamingCharge !== null &&
+      req.body?.customKeptGamingCharge !== '';
+    const keptGamingCharge = hasCustomKept
+      ? Math.min(
+          paidGamingAmount > 0 ? paidGamingAmount : settlement.usedGamingCharge,
+          Math.max(0, Math.round(Number(req.body.customKeptGamingCharge) || 0))
+        )
+      : settlement.usedGamingCharge;
+
+    const rawRefund = paidGamingAmount > 0 ? Math.max(0, paidGamingAmount - keptGamingCharge) : 0;
+    const maxInvoiceRefundable = masterInvoice
+      ? Math.max(0, masterInvoice.grandTotal - (masterInvoice.refundedAmount || 0))
+      : rawRefund;
+    const refundAmount = Math.min(rawRefund, maxInvoiceRefundable);
+    const reason = String(req.body?.reason || 'Early session cancel').trim().slice(0, 120);
+
+    if (masterInvoice && refundAmount > 0) {
+      const nextRefunded = (masterInvoice.refundedAmount || 0) + refundAmount;
+      masterInvoice.refundedAmount = nextRefunded;
+      if (nextRefunded >= masterInvoice.grandTotal) {
+        masterInvoice.paymentStatus = 'REFUNDED';
+      }
+      data.cashMovements.unshift({
+        id: generateId('mov'),
+        businessDate: getTodayDateStr(),
+        type: 'REFUND',
+        amount: refundAmount,
+        description: `Early cancel refund (${station.name}, played ${settlement.playedMinutes}m): ${reason}`,
+        referenceId: masterInvoice.id,
+        staffEmail: actor.username,
+        createdAt: nowMs,
+      });
+    }
+
+    if (booking?.customerId && refundAmount > 0) {
+      const cust = data.customers.find((c) => c.id === booking.customerId);
+      if (cust) {
+        cust.totalSpent = Math.max(0, (cust.totalSpent || 0) - refundAmount);
+        cust.updatedAt = nowMs;
+      }
+    }
+
+    if (booking) {
+      const hasKeptSales = keptGamingCharge > 0 || (masterInvoice?.foodCharge || 0) > 0;
+      booking.status = hasKeptSales ? 'COMPLETED' : 'CANCELLED';
+      booking.endedAtMs = nowMs;
+      booking.gamingCharge = keptGamingCharge;
+      booking.prepaidGamingAmount = keptGamingCharge;
+      booking.paymentStatus = 'PAID';
+      booking.alarmAcknowledged = true;
+      booking.updatedAt = nowMs;
+      data.availabilitySlots = data.availabilitySlots.filter(
+        (sl) => sl.id !== `slot_${booking.id}`
+      );
+    }
+
+    station.status = 'AVAILABLE';
+    station.currentBookingId = '';
+    station.selectedGameId = '';
+    station.selectedGameName = '';
+    station.startedAtMs = 0;
+    station.pausedAtMs = 0;
+    station.accumulatedPausedMs = 0;
+    station.bookedDurationMinutes = 0;
+    station.isUnlimited = false;
+    station.alarmAcknowledged = true;
+    station.updatedAt = nowMs;
+
+    appendActivityLog(
+      data,
+      actor.username,
+      actor.role,
+      'CANCEL_STATION_REFUND',
+      'station',
+      station.id,
+      `Cancelled ${station.name} early after ${settlement.playedMinutes}m (${settlement.remainingMinutes}m left). Kept: ৳${keptGamingCharge}, Refunded: ৳${refundAmount}`
+    );
+    saveDatabase(data);
+
+    res.json({
+      ok: true,
+      keptGamingCharge,
+      refundAmount,
+      playedMinutes: settlement.playedMinutes,
+      remainingMinutes: settlement.remainingMinutes,
+      invoice: masterInvoice,
+    });
   });
 
   // POS Checkout

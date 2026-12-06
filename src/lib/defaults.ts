@@ -12,6 +12,60 @@ import type {
 export const ADMIN_OWNER_USERNAME = 'admingaming';
 export const CRASH_BUFFER_MINUTES = 5;
 
+export function calculateEarlyCancelSettlement(params: {
+  elapsedActiveMs: number;
+  bookedDurationMinutes: number;
+  isUnlimited: boolean;
+  paidGamingAmount: number;
+  halfHourRate: number;
+  hourlyRate: number;
+}): {
+  playedMinutes: number;
+  remainingMinutes: number;
+  usedGamingCharge: number;
+  refundAmount: number;
+} {
+  const playedMinutes = Math.max(1, Math.ceil(Math.max(0, params.elapsedActiveMs) / 60000));
+  if (!params.isUnlimited && params.bookedDurationMinutes > 0) {
+    const remainingMinutes = Math.max(0, params.bookedDurationMinutes - playedMinutes);
+    const effectivePlayed = Math.min(params.bookedDurationMinutes, playedMinutes);
+    const baseTotal =
+      params.paidGamingAmount > 0
+        ? params.paidGamingAmount
+        : params.bookedDurationMinutes === 30
+        ? Math.round(params.halfHourRate)
+        : params.bookedDurationMinutes < 60
+        ? Math.round((params.bookedDurationMinutes / 30) * params.halfHourRate)
+        : Math.round((params.bookedDurationMinutes / 60) * params.hourlyRate);
+    const usedGamingCharge = Math.min(
+      baseTotal,
+      Math.max(0, Math.round((effectivePlayed / params.bookedDurationMinutes) * baseTotal))
+    );
+    const refundAmount =
+      params.paidGamingAmount > 0 ? Math.max(0, params.paidGamingAmount - usedGamingCharge) : 0;
+    return {
+      playedMinutes,
+      remainingMinutes,
+      usedGamingCharge,
+      refundAmount,
+    };
+  }
+  const rawUnlimited = Math.max(
+    Math.round((playedMinutes / 60) * params.hourlyRate),
+    Math.round(params.halfHourRate * 0.2)
+  );
+  const usedGamingCharge =
+    params.paidGamingAmount > 0 ? Math.min(params.paidGamingAmount, rawUnlimited) : rawUnlimited;
+  const refundAmount =
+    params.paidGamingAmount > 0 ? Math.max(0, params.paidGamingAmount - usedGamingCharge) : 0;
+  return {
+    playedMinutes,
+    remainingMinutes: 0,
+    usedGamingCharge,
+    refundAmount,
+  };
+}
+
 export function extractDisplayUsername(usernameOrEmail: string): string {
   const clean = (usernameOrEmail || '').trim().toLowerCase();
   if (clean.endsWith('@staff.anowaragaming.local')) {

@@ -30,7 +30,6 @@ import { setApiSessionToken, setOnDataMutated } from '../lib/firestoreService';
 import { alarmAudio, getStationTimerState } from '../lib/utils';
 
 const VALID_THEMES: AppThemeId[] = ['light', 'gta', 'fifa26', 'tekken6'];
-const SESSION_STORAGE_KEY = 'agz_staff_token';
 const AGZ_VAULT_STORAGE_KEY = 'agz_shop_vault_v1';
 
 interface AdminStatePayload {
@@ -131,20 +130,15 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [authReady, setAuthReady] = useState(false);
+  const [authReady, setAuthReady] = useState(true);
   const [authStatusReady, setAuthStatusReady] = useState(false);
   const [adminConfigured, setAdminConfigured] = useState(true);
   const [envConfigured, setEnvConfigured] = useState(false);
-  const [adminSessionToken, setAdminSessionToken] = useState<string | null>(() => {
-    try {
-      return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-    } catch {
-      return null;
-    }
-  });
+  const [adminSessionToken, setAdminSessionToken] = useState<string | null>(null);
   const [staffProfile, setStaffProfile] = useState<StaffMember | null>(null);
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
+  const latestTokenRef = useRef<string | null>(null);
 
   const [isAdminView, setIsAdminView] = useState<boolean>(() => {
     return window.location.hash === '#admin' || window.location.pathname === '/admin';
@@ -189,14 +183,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
 
   const persistSessionToken = useCallback((token: string | null) => {
+    latestTokenRef.current = token;
     setAdminSessionToken(token);
     setApiSessionToken(token);
-    try {
-      if (token) window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
-      else window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage unavailability
-    }
   }, []);
 
   const setActiveTheme = useCallback((theme: AppThemeId, persistPreference = true) => {
@@ -282,20 +271,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Fetch authenticated admin operational collections (with automatic vault recovery on fresh server restart/redeploy)
   const fetchAdminState = useCallback(
-    async (tokenOverride?: string | null) => {
-      const token = tokenOverride !== undefined ? tokenOverride : adminSessionToken;
+    async (
+      tokenOverride?: string | null,
+      options?: { throwOnAuthFailure?: boolean }
+    ): Promise<void> => {
+      const token = tokenOverride !== undefined ? tokenOverride : latestTokenRef.current;
       if (!token) return;
       try {
         const res = await fetch('/api/admin/state', {
           headers: { Authorization: `Bearer ${token}` },
         });
+        if (token !== latestTokenRef.current) return;
+
         if (res.status === 401 || res.status === 403) {
+          const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+          const msg =
+            errPayload.error ||
+            'Staff session expired or rejected by server. Please check server environment settings and sign in again.';
           persistSessionToken(null);
           setStaffProfile(null);
+          if (options?.throwOnAuthFailure) {
+            throw new Error(msg);
+          }
+          setAuthError(msg);
           return;
         }
         if (!res.ok) return;
         const data = (await res.json()) as AdminStatePayload;
+        if (token !== latestTokenRef.current) return;
 
         if (data.isFreshEmptySeed && !restoringVaultRef.current) {
           const localVault = readLocalShopVault();
@@ -310,7 +313,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 },
                 body: JSON.stringify({ snapshot: localVault }),
               });
-              if (restoreRes.ok) {
+              if (restoreRes.ok && token === latestTokenRef.current) {
                 const restored = (await restoreRes.json()) as AdminStatePayload;
                 applyAdminPayload(restored);
                 writeLocalShopVault(restored);
@@ -324,20 +327,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         applyAdminPayload(data);
         writeLocalShopVault(data);
-      } catch {
-        // Retry on next interval
+      } catch (err) {
+        if (options?.throwOnAuthFailure) {
+          throw err;
+        }
+        // Retry transient network errors on next polling tick
       }
     },
-    [adminSessionToken, persistSessionToken, applyAdminPayload]
+    [persistSessionToken, applyAdminPayload]
   );
 
   const refreshState = useCallback(async () => {
-    if (adminSessionToken) {
-      await fetchAdminState(adminSessionToken);
+    if (latestTokenRef.current) {
+      await fetchAdminState(latestTokenRef.current);
     } else {
       await fetchPublicState();
     }
-  }, [adminSessionToken, fetchAdminState, fetchPublicState]);
+  }, [fetchAdminState, fetchPublicState]);
 
   useEffect(() => {
     setApiSessionToken(adminSessionToken);
@@ -345,7 +351,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => setOnDataMutated(null);
   }, [adminSessionToken, refreshState]);
 
-  // Initial server credential status & session check
+  // Initial server credential status check
   useEffect(() => {
     let active = true;
     fetch('/api/admin/status')
@@ -360,53 +366,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAdminConfigured(true);
       })
       .finally(() => {
-        if (active) setAuthStatusReady(true);
+        if (active) {
+          setAuthStatusReady(true);
+          setAuthReady(true);
+        }
       });
 
-    const restoreSession = async () => {
-      if (!adminSessionToken) {
-        if (active) setAuthReady(true);
-        return;
-      }
-      try {
-        const res = await fetch('/api/admin/session', {
-          headers: { Authorization: `Bearer ${adminSessionToken}` },
-        });
-        if (!res.ok) {
-          persistSessionToken(null);
-          if (active) setStaffProfile(null);
-        } else {
-          const payload = (await res.json()) as { staff?: StaffMember };
-          if (active && payload.staff) {
-            setApiSessionToken(adminSessionToken);
-            setStaffProfile(payload.staff);
-            await fetchAdminState(adminSessionToken);
-          }
-        }
-      } catch {
-        persistSessionToken(null);
-        if (active) setStaffProfile(null);
-      } finally {
-        if (active) setAuthReady(true);
-      }
-    };
-
-    void restoreSession();
     return () => {
       active = false;
     };
-  }, []); // Run once on mount
+  }, []);
 
-  // Public polling (when not logged into admin or always keep public up to date)
+  // Public polling (when not logged into admin)
   useEffect(() => {
     void fetchPublicState();
     const id = window.setInterval(() => {
-      if (!adminSessionToken) {
+      if (!latestTokenRef.current) {
         void fetchPublicState();
       }
     }, 4000);
     return () => window.clearInterval(id);
-  }, [fetchPublicState, adminSessionToken]);
+  }, [fetchPublicState]);
 
   // Admin state polling while authenticated
   useEffect(() => {
@@ -421,7 +401,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActivityLogs([]);
       return;
     }
-    void fetchAdminState(adminSessionToken);
     const id = window.setInterval(() => {
       void fetchAdminState(adminSessionToken);
     }, 3000);
@@ -470,10 +449,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw new Error(payload.error || `Unable to configure admin login (HTTP ${res.status}).`);
       }
       persistSessionToken(payload.token);
+      await fetchAdminState(payload.token, { throwOnAuthFailure: true });
       setAdminConfigured(true);
       setStaffProfile(payload.staff);
       setAuthReady(true);
-      await fetchAdminState(payload.token);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Admin setup failed.';
       setAuthError(msg);
@@ -507,10 +486,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw new Error(payload.error || `Login failed (HTTP ${res.status}).`);
       }
       persistSessionToken(payload.token);
+      await fetchAdminState(payload.token, { throwOnAuthFailure: true });
       setAdminConfigured(true);
       setStaffProfile(payload.staff);
       setAuthReady(true);
-      await fetchAdminState(payload.token);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in failed.';
       setAuthError(msg);

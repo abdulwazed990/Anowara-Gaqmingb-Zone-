@@ -206,6 +206,44 @@ export async function toggleStationMaintenance(
   });
 }
 
+export async function moveActiveStation(
+  stationId: string,
+  targetStationId: string
+): Promise<{ targetStationId: string }> {
+  return apiRequest<{ targetStationId: string }>(
+    `/api/admin/stations/${encodeURIComponent(stationId)}/move`,
+    {
+      method: 'POST',
+      body: { targetStationId },
+    }
+  );
+}
+
+export async function cancelStationWithProRataRefund(params: {
+  stationId: string;
+  customKeptGamingCharge?: number;
+  reason?: string;
+}): Promise<{
+  keptGamingCharge: number;
+  refundAmount: number;
+  playedMinutes: number;
+  remainingMinutes: number;
+  invoice?: Invoice;
+}> {
+  return apiRequest(
+    `/api/admin/stations/${encodeURIComponent(params.stationId)}/cancel-refund`,
+    {
+      method: 'POST',
+      body: {
+        ...(params.customKeptGamingCharge !== undefined
+          ? { customKeptGamingCharge: params.customKeptGamingCharge }
+          : {}),
+        ...(params.reason ? { reason: params.reason } : {}),
+      },
+    }
+  );
+}
+
 export async function processPosCheckout(params: {
   customerName: string;
   customerPhone: string;
@@ -381,7 +419,10 @@ export function buildDailyReportSnapshot(params: {
     return sum + (b.durationMinutes || 0);
   }, 0);
   const totalGamingHours = totalGamingMinutes / 60;
-  const totalGamingRevenue = dayInvoices.reduce((s, inv) => s + (inv.gamingCharge || 0), 0);
+  const getNetInvoiceGaming = (inv: Invoice) =>
+    Math.max(0, (inv.gamingCharge || 0) - Math.min(inv.gamingCharge || 0, inv.refundedAmount || 0));
+
+  const totalGamingRevenue = dayInvoices.reduce((s, inv) => s + getNetInvoiceGaming(inv), 0);
 
   const stationBreakdown = stations.map((st) => {
     const stInvoices = dayInvoices.filter((inv) => inv.stationNumber === st.stationNumber);
@@ -390,7 +431,7 @@ export function buildDailyReportSnapshot(params: {
       stationNumber: st.stationNumber,
       stationName: st.name,
       bookingsCount: Math.max(stBookings.length, stInvoices.filter((i) => i.gamingCharge > 0).length),
-      revenue: stInvoices.reduce((s, i) => s + (i.gamingCharge || 0), 0),
+      revenue: stInvoices.reduce((s, i) => s + getNetInvoiceGaming(i), 0),
     };
   });
 
