@@ -387,13 +387,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          `Backend API is not responding (HTTP ${res.status}). Ensure /api serverless routes are deployed.`
+        );
+      }
       const payload = (await res.json().catch(() => ({}))) as {
         error?: string;
         token?: string;
         staff?: StaffMember;
       };
       if (!res.ok || !payload.token || !payload.staff) {
-        throw new Error(payload.error || 'Unable to configure admin login.');
+        throw new Error(payload.error || `Unable to configure admin login (HTTP ${res.status}).`);
       }
       persistSessionToken(payload.token);
       setAdminConfigured(true);
@@ -418,13 +424,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          `Backend API is not responding (HTTP ${res.status}). Ensure /api serverless routes are deployed.`
+        );
+      }
       const payload = (await res.json().catch(() => ({}))) as {
         error?: string;
         token?: string;
         staff?: StaffMember;
       };
       if (!res.ok || !payload.token || !payload.staff) {
-        throw new Error(payload.error || 'Incorrect username or password.');
+        throw new Error(payload.error || `Login failed (HTTP ${res.status}).`);
       }
       persistSessionToken(payload.token);
       setAdminConfigured(true);

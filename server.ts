@@ -1,9 +1,10 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import type { NextFunction, Request, Response } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 import {
   ADMIN_OWNER_USERNAME,
   ALL_PERMISSIONS,
@@ -41,12 +42,35 @@ import type {
 } from './src/types/index.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const HASH_STORE_PATH = path.resolve(process.cwd(), '.anowara-staff-hashes.json');
-const DATA_STORE_PATH = path.resolve(process.cwd(), '.anowara-data.json');
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const STORAGE_DIR = process.env.VERCEL ? os.tmpdir() : process.cwd();
+const HASH_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-staff-hashes.json');
+const DATA_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-data.json');
+const SESSION_SECRET_PATH = path.resolve(STORAGE_DIR, '.anowara-session-secret');
+
+function resolveSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  if (process.env.ADMIN_PASSCODE && process.env.ADMIN_USERNAME) {
+    return crypto
+      .createHmac('sha256', process.env.ADMIN_PASSCODE)
+      .update(`${process.env.ADMIN_USERNAME}:anowara-session-v1`)
+      .digest('hex');
+  }
+  try {
+    if (fs.existsSync(SESSION_SECRET_PATH)) {
+      const existing = fs.readFileSync(SESSION_SECRET_PATH, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_PATH, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 interface StoredCredential {
   username: string;
@@ -480,7 +504,7 @@ function upsertCustomerInMemory(data: PersistedDatabase, name: string, phone: st
   return found;
 }
 
-async function startServer(): Promise<void> {
+export async function createApp(): Promise<Express> {
   loadDatabase();
 
   const app = express();
@@ -2579,24 +2603,31 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  if (!process.env.VERCEL) {
+    if (process.env.NODE_ENV !== 'production') {
+      const vitePkg = 'vite';
+      const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ANOWARA GAMING ZONE server running on http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
 
-void startServer();
+if (!process.env.VERCEL) {
+  void createApp().then((app) => {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`ANOWARA GAMING ZONE server running on http://0.0.0.0:${PORT}`);
+    });
+  });
+}
