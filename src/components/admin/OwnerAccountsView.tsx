@@ -293,7 +293,7 @@ export const OwnerAccountsView: React.FC = () => {
         })}
       </div>
 
-      {/* Edit Daily Total Card */}
+      {/* Add Past Sales or Edit Daily Total Card */}
       <form
         onSubmit={handleSaveDailyTotal}
         className="theme-surface border theme-border rounded-xl p-5 shadow-sm space-y-4"
@@ -303,13 +303,14 @@ export const OwnerAccountsView: React.FC = () => {
             <Edit3 className="w-4 h-4 theme-accent-text" />
             <div>
               <h3 className="font-display font-bold text-base text-slate-900">
-                Edit Daily Total ({selectedDate})
+                Add Past Sales / Edit Daily Total ({selectedDate})
               </h3>
               <p className="text-xs text-slate-500">
-                Auto-calculated POS Net Total: <strong className="font-mono">{formatBDT(autoTotal)}</strong>
+                Enter income for any past or current date (including days before using the app) to add &amp; divide 40% / 30% / 30%. Auto POS Total:{' '}
+                <strong className="font-mono">{formatBDT(autoTotal)}</strong>
                 {isManualOverride ? (
                   <span className="ml-2 text-amber-700 font-semibold">
-                    (Manually Edited &rarr; {formatBDT(selectedDayReport.netSales)})
+                    (Manual Total Active &rarr; {formatBDT(selectedDayReport.netSales)})
                   </span>
                 ) : (
                   <span className="ml-2 text-emerald-700 font-semibold">(Auto Active)</span>
@@ -331,42 +332,80 @@ export const OwnerAccountsView: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-          <div className="md:col-span-4">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
+          <div className="md:col-span-3">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Final Daily Net Total (৳)
+              Sales Date (Past or Today)
+            </label>
+            <input
+              type="date"
+              required
+              value={selectedDate}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSelectedDate(val);
+                setLedgerDateInput(val);
+                if (val.length >= 7) {
+                  setSelectedMonth(val.slice(0, 7));
+                }
+              }}
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm font-mono text-slate-900 focus:outline-none focus:border-blue-600"
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Daily Total Income (৳)
             </label>
             <input
               type="number"
               min={0}
               required
               value={dailyTotalInput}
+              onFocus={(e) => e.target.select()}
               onChange={(e) => setDailyTotalInput(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-600"
+              placeholder="e.g. 5000"
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-600"
             />
           </div>
 
-          <div className="md:col-span-5">
+          <div className="md:col-span-4">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Adjustment Reason / Note (Optional)
+              Note (e.g. Previous sales before app)
             </label>
             <input
               type="text"
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
-              placeholder="e.g. Verified cash box count or adjustment note"
-              className="w-full px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+              placeholder="e.g. Sales before starting app / Cash count"
+              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
             />
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-2">
             <button
               type="submit"
               disabled={busy}
-              className="w-full py-2.5 px-4 rounded-lg theme-accent-bg text-xs font-bold shadow-sm disabled:opacity-50"
+              className="w-full py-2.5 px-3 rounded-lg theme-accent-bg text-xs font-bold shadow-sm disabled:opacity-50 whitespace-nowrap"
             >
-              {busy ? 'Saving...' : 'Save Daily Total'}
+              {busy ? 'Saving...' : 'Save & Divide'}
             </button>
+          </div>
+        </div>
+
+        <div className="theme-surface-alt border theme-border rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+          <span className="font-semibold text-slate-600">
+            Preview Split for {selectedDate}:
+          </span>
+          <div className="flex flex-wrap items-center gap-4 font-mono">
+            {calculateOwnerShares(Math.max(0, Math.round(Number(dailyTotalInput) || 0))).map(
+              (preview) => (
+                <span key={preview.owner.id} className="text-slate-800">
+                  {preview.owner.name} ({preview.owner.sharePercent}%):{' '}
+                  <strong className="theme-accent-text">{formatBDT(preview.amount)}</strong>
+                </span>
+              )
+            )}
           </div>
         </div>
       </form>
