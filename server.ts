@@ -66,26 +66,9 @@ const DATA_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-data.json');
 const BACKUP_DATA_STORE_PATH = path.resolve(STORAGE_DIR, '.anowara-data.backup.json');
 const SESSION_SECRET_PATH = path.resolve(STORAGE_DIR, '.anowara-session-secret');
 
-function resolveSessionSecret(): string {
-  const explicitSecret = process.env.SESSION_SECRET?.trim();
-  if (explicitSecret && explicitSecret.length >= 16) {
-    return explicitSecret;
-  }
-  const envPass = process.env.ADMIN_PASSCODE;
-  if (envPass && envPass.length >= 4) {
-    const envUser = normalizeUsername(process.env.ADMIN_USERNAME) || 'anowara-admin';
-    return crypto
-      .createHmac('sha256', envPass)
-      .update(`${envUser}:anowara-session-v1`)
-      .digest('hex');
-  }
-  const geminiKey = process.env.GEMINI_API_KEY?.trim();
-  if (geminiKey && geminiKey.length >= 16 && geminiKey !== 'MY_GEMINI_API_KEY') {
-    return crypto
-      .createHmac('sha256', geminiKey)
-      .update('anowara-gemini-derived-session-v1')
-      .digest('hex');
-  }
+let fallbackEphemeralSecret: string | null = null;
+
+function readOrCreatePersistedSessionSecret(): string | null {
   try {
     if (fs.existsSync(SESSION_SECRET_PATH)) {
       const existing = fs.readFileSync(SESSION_SECRET_PATH, 'utf8').trim();
@@ -95,11 +78,51 @@ function resolveSessionSecret(): string {
     fs.writeFileSync(SESSION_SECRET_PATH, generated, { mode: 0o600 });
     return generated;
   } catch {
-    return crypto.randomBytes(32).toString('hex');
+    return null;
   }
 }
 
-const SESSION_SECRET = resolveSessionSecret();
+function getAllSessionSecrets(): string[] {
+  const candidates: string[] = [];
+  const pushUnique = (val: string | null | undefined) => {
+    if (val && !candidates.includes(val)) candidates.push(val);
+  };
+
+  const explicitSecret = process.env.SESSION_SECRET?.trim();
+  if (explicitSecret && explicitSecret.length >= 16) {
+    pushUnique(explicitSecret);
+  }
+  const envPass = process.env.ADMIN_PASSCODE;
+  if (envPass && envPass.length >= 4) {
+    const envUser = normalizeUsername(process.env.ADMIN_USERNAME) || 'anowara-admin';
+    pushUnique(
+      crypto
+        .createHmac('sha256', envPass)
+        .update(`${envUser}:anowara-session-v1`)
+        .digest('hex')
+    );
+  }
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (geminiKey && geminiKey.length >= 16 && geminiKey !== 'MY_GEMINI_API_KEY') {
+    pushUnique(
+      crypto
+        .createHmac('sha256', geminiKey)
+        .update('anowara-gemini-derived-session-v1')
+        .digest('hex')
+    );
+  }
+  pushUnique(readOrCreatePersistedSessionSecret());
+  if (candidates.length === 0) {
+    if (!fallbackEphemeralSecret) {
+      fallbackEphemeralSecret = crypto.randomBytes(32).toString('hex');
+    }
+    pushUnique(fallbackEphemeralSecret);
+  }
+  return candidates;
+}
+
+const SESSION_SECRETS = getAllSessionSecrets();
+const SESSION_SECRET = SESSION_SECRETS[0];
 
 interface StoredCredential {
   username: string;
@@ -194,7 +217,23 @@ const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30;
 
 function isHttpsRequest(req: Request): boolean {
   const fwdProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
-  return req.secure || fwdProto.includes('https');
+  const fwdScheme = String(req.headers['x-forwarded-scheme'] || '').toLowerCase();
+  const fwdHeader = String(req.headers['forwarded'] || '').toLowerCase();
+  const fwdSsl = String(req.headers['x-forwarded-ssl'] || '').toLowerCase();
+  const origin = String(req.headers.origin || '').toLowerCase();
+  const referer = String(req.headers.referer || '').toLowerCase();
+  const appUrl = String(process.env.APP_URL || '').toLowerCase();
+  return Boolean(
+    req.secure ||
+      fwdProto.includes('https') ||
+      fwdScheme.includes('https') ||
+      fwdHeader.includes('proto=https') ||
+      fwdSsl === 'on' ||
+      origin.startsWith('https://') ||
+      referer.startsWith('https://') ||
+      appUrl.startsWith('https://') ||
+      process.env.VERCEL
+  );
 }
 
 function setSessionCookie(req: Request, res: Response, token: string): void {
@@ -252,7 +291,8 @@ function verifyCookieMutationOrigin(req: Request): boolean {
   if (!origin) return true;
   try {
     const originHost = new URL(origin).host;
-    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    const expectedHost = rawHost.split(',')[0]?.trim() || '';
     return Boolean(expectedHost && originHost === expectedHost);
   } catch {
     return false;
@@ -260,15 +300,22 @@ function verifyCookieMutationOrigin(req: Request): boolean {
 }
 
 function verifySessionToken(token: string): SessionPayload | null {
+  if (!token || token === 'null' || token === 'undefined') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [body, sig] = parts;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+  if (!body || !sig) return null;
   const sigBuf = Buffer.from(sig, 'utf8');
-  const expectedBuf = Buffer.from(expectedSig, 'utf8');
-  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-    return null;
+  let validSig = false;
+  for (const secret of SESSION_SECRETS) {
+    const expectedSig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      validSig = true;
+      break;
+    }
   }
+  if (!validSig) return null;
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as SessionPayload;
     if (!parsed.exp || Date.now() > parsed.exp) return null;
@@ -575,19 +622,30 @@ function findOrCreateStaffProfile(
 }
 
 function requireAdminSession(req: Request, res: Response, next: NextFunction): void {
-  const authHeader = req.headers.authorization || '';
-  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const cookieToken = !bearerToken ? parseSessionCookie(req) : '';
-  const token = bearerToken || cookieToken;
-  if (!bearerToken && cookieToken && !verifyCookieMutationOrigin(req)) {
-    res.status(403).json({ error: 'Forbidden: cross-origin state mutation blocked.' });
-    return;
+  const authHeader = String(req.headers.authorization || '');
+  const rawBearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const bearerToken =
+    rawBearer && rawBearer !== 'null' && rawBearer !== 'undefined' ? rawBearer : '';
+  const cookieToken = parseSessionCookie(req);
+
+  let session = bearerToken ? verifySessionToken(bearerToken) : null;
+  let authenticatedViaCookie = false;
+
+  if (!session && cookieToken) {
+    if (!verifyCookieMutationOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden: cross-origin state mutation blocked.' });
+      return;
+    }
+    session = verifySessionToken(cookieToken);
+    authenticatedViaCookie = Boolean(session);
   }
-  const session = token ? verifySessionToken(token) : null;
+
   if (!session) {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(401).json({ error: 'Unauthorized: valid staff session required.' });
     return;
   }
+
   const data = loadDatabase();
   const profile = data.staffList.find(
     (s) =>
@@ -598,6 +656,21 @@ function requireAdminSession(req: Request, res: Response, next: NextFunction): v
     res.status(403).json({ error: 'Your staff account is currently deactivated.' });
     return;
   }
+
+  // Sliding session renewal: refresh cookie automatically when more than half TTL elapsed
+  if (session.exp - Date.now() < SESSION_TTL_MS / 2) {
+    const renewedToken = signSessionToken({
+      username: session.username,
+      role: profile?.role || session.role,
+      name: profile?.name || session.name,
+      exp: Date.now() + SESSION_TTL_MS,
+    });
+    setSessionCookie(req, res, renewedToken);
+  } else if (!authenticatedViaCookie && !cookieToken && bearerToken) {
+    // Re-sync HttpOnly cookie if browser dropped or missed it while holding a valid Bearer token
+    setSessionCookie(req, res, bearerToken);
+  }
+
   (req as AuthenticatedRequest).staffSession = session;
   next();
 }
@@ -714,6 +787,7 @@ export async function createApp(): Promise<Express> {
   loadDatabase();
 
   const app = express();
+  app.set('trust proxy', true);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '10mb' }));
 
@@ -725,6 +799,7 @@ export async function createApp(): Promise<Express> {
 
   // Public health/status + admin credential setup check
   app.get('/api/admin/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const envConfigured = hasEnvAdminConfigured();
     const store = loadCredentialStore();
     const hasSuperAdmin = store.some((c) => c.role === 'SUPER_ADMIN');
@@ -894,6 +969,7 @@ export async function createApp(): Promise<Express> {
 
   // First-run admin setup claim
   app.post('/api/admin/bootstrap', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const data = loadDatabase();
     const username = normalizeUsername(req.body?.username);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -981,6 +1057,7 @@ export async function createApp(): Promise<Express> {
 
   // Pure username & password login (no email field, no Firebase toggle needed)
   app.post('/api/admin/login', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const data = loadDatabase();
     const username = normalizeUsername(req.body?.username);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -1083,11 +1160,13 @@ export async function createApp(): Promise<Express> {
   });
 
   app.post('/api/admin/logout', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
   app.get('/api/admin/session', requireAdminSession, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const actor = getActorFromReq(req);
     const currentSession = (req as AuthenticatedRequest).staffSession!;
     const refreshedPayload: SessionPayload = {

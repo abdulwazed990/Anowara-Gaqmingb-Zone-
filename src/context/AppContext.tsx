@@ -26,7 +26,12 @@ import {
   DEFAULT_PUBLIC_SETTINGS,
   DEFAULT_STATIONS,
 } from '../lib/defaults';
-import { setApiSessionToken, setOnDataMutated } from '../lib/firestoreService';
+import {
+  setApiSessionToken,
+  setOnDataMutated,
+  setOnSessionInvalidated,
+  setOnSessionRecovery,
+} from '../lib/firestoreService';
 
 const VALID_THEMES: AppThemeId[] = ['light', 'gta', 'fifa26', 'tekken6'];
 const AGZ_VAULT_STORAGE_KEY = 'agz_shop_vault_v1';
@@ -169,6 +174,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const staffProfileRef = useRef<StaffMember | null>(null);
   const publicEtagRef = useRef<string | null>(null);
   const adminEtagRef = useRef<string | null>(null);
+  const recoveryPromiseRef = useRef<
+    Promise<{ token: string | null; staff?: StaffMember; definitiveAuthFailure: boolean }> | null
+  >(null);
 
   const [isAdminView, setIsAdminView] = useState<boolean>(() => {
     return window.location.hash === '#admin' || window.location.pathname === '/admin';
@@ -220,6 +228,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     staffProfileRef.current = staff;
     setStaffProfile(staff);
   }, []);
+
+  const recoverSessionFromServer = useCallback(async (): Promise<{
+    token: string | null;
+    staff?: StaffMember;
+    definitiveAuthFailure: boolean;
+  }> => {
+    if (recoveryPromiseRef.current) {
+      return recoveryPromiseRef.current;
+    }
+    const run = (async () => {
+      try {
+        const currentToken = latestTokenRef.current;
+        const headers: Record<string, string> = {
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (currentToken) {
+          headers.Authorization = `Bearer ${currentToken}`;
+        }
+        const verifyRes = await fetch('/api/admin/session', {
+          credentials: 'same-origin',
+          headers,
+        });
+        if (verifyRes.ok) {
+          const payload = (await verifyRes.json().catch(() => ({}))) as {
+            token?: string;
+            staff?: StaffMember;
+          };
+          if (payload.token && payload.staff) {
+            persistSessionToken(payload.token);
+            updateStaffProfile(payload.staff);
+            setAuthError('');
+            return { token: payload.token, staff: payload.staff, definitiveAuthFailure: false };
+          }
+        }
+        if (verifyRes.status === 401 || verifyRes.status === 403) {
+          return { token: null, definitiveAuthFailure: true };
+        }
+        return { token: null, definitiveAuthFailure: false };
+      } catch {
+        // Network error / offline: do not treat as definitive logout
+        return { token: null, definitiveAuthFailure: false };
+      } finally {
+        recoveryPromiseRef.current = null;
+      }
+    })();
+    recoveryPromiseRef.current = run;
+    return run;
+  }, [persistSessionToken, updateStaffProfile]);
 
   const setActiveTheme = useCallback((theme: AppThemeId, persistPreference = true) => {
     setActiveThemeState(theme);
@@ -337,35 +393,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (token !== latestTokenRef.current && tokenOverride === undefined) return;
         if (res.status === 304) return;
 
-        if (res.status === 401 || res.status === 403) {
-          // Before logging out on a background poll, verify whether HttpOnly cookie session is still valid
-          if (!options?.throwOnAuthFailure && !options?.skipSessionRetry) {
-            try {
-              const verifyRes = await fetch('/api/admin/session', {
-                credentials: 'same-origin',
-                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        if (res.status === 401) {
+          if (!options?.skipSessionRetry) {
+            const recovery = await recoverSessionFromServer();
+            if (recovery.token) {
+              adminEtagRef.current = null;
+              await fetchAdminState(recovery.token, {
+                throwOnAuthFailure: options?.throwOnAuthFailure,
+                forceRefresh: true,
+                skipSessionRetry: true,
               });
-              if (verifyRes.ok) {
-                const verifyPayload = (await verifyRes.json()) as {
-                  token?: string;
-                  staff?: StaffMember;
-                };
-                if (verifyPayload.token && verifyPayload.staff) {
-                  persistSessionToken(verifyPayload.token);
-                  updateStaffProfile(verifyPayload.staff);
-                  adminEtagRef.current = null;
-                  await fetchAdminState(verifyPayload.token, {
-                    forceRefresh: true,
-                    skipSessionRetry: true,
-                  });
-                  return;
-                }
-              } else if (verifyRes.status >= 500) {
-                // Transient server error; keep user signed in and retry on next tick
-                return;
-              }
-            } catch {
-              // Network hiccup; do not abruptly sign out
+              return;
+            }
+            if (!recovery.definitiveAuthFailure && !options?.throwOnAuthFailure) {
+              // Transient server/network hiccup; keep session active and retry on next tick
               return;
             }
           }
@@ -380,6 +421,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             throw new Error(msg);
           }
           setAuthError(msg);
+          return;
+        }
+
+        if (res.status === 403) {
+          const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+          const msg = errPayload.error || 'Access denied for current staff account.';
+          if (msg.toLowerCase().includes('deactivated')) {
+            persistSessionToken(null);
+            updateStaffProfile(null);
+            adminEtagRef.current = null;
+            setAuthError(msg);
+          }
+          if (options?.throwOnAuthFailure) {
+            throw new Error(msg);
+          }
           return;
         }
 
@@ -427,7 +483,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Retry transient network errors on next polling tick
       }
     },
-    [persistSessionToken, updateStaffProfile, applyAdminPayload]
+    [persistSessionToken, updateStaffProfile, recoverSessionFromServer, applyAdminPayload]
   );
 
   const refreshState = useCallback(async () => {
@@ -443,8 +499,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     setApiSessionToken(adminSessionToken);
     setOnDataMutated(refreshState);
-    return () => setOnDataMutated(null);
-  }, [adminSessionToken, refreshState]);
+    setOnSessionRecovery(recoverSessionFromServer);
+    setOnSessionInvalidated((msg: string) => {
+      adminEtagRef.current = null;
+      persistSessionToken(null);
+      updateStaffProfile(null);
+      setAuthError(msg);
+    });
+    return () => {
+      setOnDataMutated(null);
+      setOnSessionRecovery(null);
+      setOnSessionInvalidated(null);
+    };
+  }, [
+    adminSessionToken,
+    refreshState,
+    recoverSessionFromServer,
+    persistSessionToken,
+    updateStaffProfile,
+  ]);
 
   // Initial server credential status check + silent HttpOnly cookie session restoration
   useEffect(() => {

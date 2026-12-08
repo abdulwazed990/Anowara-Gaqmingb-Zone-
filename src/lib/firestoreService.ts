@@ -19,6 +19,8 @@ import type {
 
 let activeSessionToken: string | null = null;
 let onDataMutatedCallback: (() => Promise<void> | void) | null = null;
+let onSessionRecoveryCallback: (() => Promise<{ token: string | null; definitiveAuthFailure: boolean }>) | null = null;
+let onSessionInvalidatedCallback: ((message: string) => void) | null = null;
 
 export function setApiSessionToken(token: string | null): void {
   activeSessionToken = token;
@@ -28,21 +30,32 @@ export function setOnDataMutated(cb: (() => Promise<void> | void) | null): void 
   onDataMutatedCallback = cb;
 }
 
-async function apiRequest<T>(
+export function setOnSessionRecovery(
+  cb: (() => Promise<{ token: string | null; definitiveAuthFailure: boolean }>) | null
+): void {
+  onSessionRecoveryCallback = cb;
+}
+
+export function setOnSessionInvalidated(cb: ((message: string) => void) | null): void {
+  onSessionInvalidatedCallback = cb;
+}
+
+async function performFetch<T>(
   url: string,
-  options: { method?: string; body?: unknown; requireAuth?: boolean } = {}
-): Promise<T> {
-  const { method = 'GET', body, requireAuth = true } = options;
+  method: string,
+  body: unknown,
+  requireAuth: boolean,
+  tokenOverride?: string | null
+): Promise<{ res: Response; data: { error?: string } & T }> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
   };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  if (requireAuth) {
-    if (activeSessionToken) {
-      headers['Authorization'] = `Bearer ${activeSessionToken}`;
-    }
+  const tokenToUse = tokenOverride !== undefined ? tokenOverride : activeSessionToken;
+  if (requireAuth && tokenToUse) {
+    headers['Authorization'] = `Bearer ${tokenToUse}`;
   }
 
   const res = await fetch(url, {
@@ -52,7 +65,34 @@ async function apiRequest<T>(
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  return { res, data };
+}
+
+async function apiRequest<T>(
+  url: string,
+  options: { method?: string; body?: unknown; requireAuth?: boolean } = {}
+): Promise<T> {
+  const { method = 'GET', body, requireAuth = true } = options;
+  let { res, data } = await performFetch<T>(url, method, body, requireAuth);
+
+  if (requireAuth && res.status === 401 && onSessionRecoveryCallback) {
+    const recovery = await onSessionRecoveryCallback();
+    if (recovery.token) {
+      activeSessionToken = recovery.token;
+      const retried = await performFetch<T>(url, method, body, requireAuth, recovery.token);
+      res = retried.res;
+      data = retried.data;
+    } else if (recovery.definitiveAuthFailure && onSessionInvalidatedCallback) {
+      const msg = data.error || 'Staff session expired. Please sign in again.';
+      onSessionInvalidatedCallback(msg);
+      throw new Error(msg);
+    }
+  }
+
   if (!res.ok) {
+    if (requireAuth && res.status === 401 && onSessionInvalidatedCallback && !onSessionRecoveryCallback) {
+      onSessionInvalidatedCallback(data.error || 'Staff session expired. Please sign in again.');
+    }
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   if (method !== 'GET' && onDataMutatedCallback) {
@@ -70,10 +110,14 @@ export async function logActivity(
   details: string
 ): Promise<void> {
   if (!activeSessionToken) return;
-  await apiRequest('/api/admin/logs', {
-    method: 'POST',
-    body: { action, targetType, targetId, details },
-  });
+  try {
+    await apiRequest('/api/admin/logs', {
+      method: 'POST',
+      body: { action, targetType, targetId, details },
+    });
+  } catch {
+    // Audit logging should not crash primary staff workflows
+  }
 }
 
 export async function submitPublicPreBooking(params: {
