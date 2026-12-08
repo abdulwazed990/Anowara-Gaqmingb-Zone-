@@ -2685,7 +2685,7 @@ export async function createApp(): Promise<Express> {
     res.json({ ok: true });
   });
 
-  // Edit / override daily revenue total for a date (also updates owner profit split)
+  // Edit / move / delete daily manual ledger total for a date (also updates owner profit split)
   app.post('/api/admin/business-days/edit-daily-total', requireAdminSession, (req, res) => {
     const actor = getActorFromReq(req);
     if (
@@ -2703,41 +2703,75 @@ export async function createApp(): Promise<Express> {
       return;
     }
 
+    const previousBusinessDate =
+      typeof req.body?.previousBusinessDate === 'string'
+        ? req.body.previousBusinessDate.trim()
+        : '';
+    if (previousBusinessDate && !/^\d{4}-\d{2}-\d{2}$/.test(previousBusinessDate)) {
+      res.status(400).json({ error: 'Valid YYYY-MM-DD previousBusinessDate is required.' });
+      return;
+    }
+
     const resetToAuto = Boolean(req.body?.resetToAuto);
+    const deleteEntry = Boolean(req.body?.deleteEntry);
     const note = String(req.body?.note || '').trim().slice(0, 140);
     const nowMs = Date.now();
-    const idx = data.businessDays.findIndex((d) => d.businessDate === businessDate);
 
-    if (resetToAuto) {
-      if (idx >= 0) {
-        const existing = data.businessDays[idx];
-        delete existing.manualDailyTotal;
-        delete existing.manualAdjustmentNote;
-        existing.manualUpdatedAt = nowMs;
-        existing.manualUpdatedBy = actor.username;
-        existing.updatedAt = nowMs;
-        if (existing.reportSnapshot) {
-          if (typeof existing.reportSnapshot.calculatedNetSales === 'number') {
-            existing.reportSnapshot.netSales = existing.reportSnapshot.calculatedNetSales;
-          }
-          delete existing.reportSnapshot.manualDailyTotal;
+    const clearManualEntryForDate = (targetDate: string) => {
+      const targetIdx = data.businessDays.findIndex((d) => d.businessDate === targetDate);
+      if (targetIdx < 0) return;
+      const existing = data.businessDays[targetIdx];
+      delete existing.manualDailyTotal;
+      delete existing.manualAdjustmentNote;
+      existing.manualUpdatedAt = nowMs;
+      existing.manualUpdatedBy = actor.username;
+      existing.updatedAt = nowMs;
+      if (existing.reportSnapshot) {
+        if (typeof existing.reportSnapshot.calculatedNetSales === 'number') {
+          existing.reportSnapshot.netSales = existing.reportSnapshot.calculatedNetSales;
         }
+        delete existing.reportSnapshot.manualDailyTotal;
       }
+      const hasCashOrClosedHistory =
+        existing.status === 'CLOSED' ||
+        Boolean(existing.reportSnapshot) ||
+        data.cashMovements.some((m) => m.businessDate === targetDate);
+      if (!hasCashOrClosedHistory) {
+        data.businessDays.splice(targetIdx, 1);
+      }
+    };
+
+    if (deleteEntry || resetToAuto) {
+      clearManualEntryForDate(businessDate);
       appendActivityLog(
         data,
         actor.username,
         actor.role,
-        'RESET_DAILY_TOTAL',
+        deleteEntry ? 'DELETE_LEDGER_ENTRY' : 'RESET_DAILY_TOTAL',
         'business_day',
         businessDate,
-        `Reset daily total for ${businessDate} back to automatic calculation`
+        deleteEntry
+          ? `Deleted manual ledger entry for ${businessDate}`
+          : `Reset daily total for ${businessDate} back to automatic calculation`
       );
       saveDatabase(data);
       res.json({ ok: true });
       return;
     }
 
-    const dailyTotal = Math.max(0, Math.round(Number(req.body?.dailyTotal) || 0));
+    const rawTotal = Number(req.body?.dailyTotal);
+    if (!Number.isFinite(rawTotal) || rawTotal < 0) {
+      res.status(400).json({ error: 'Daily total income must be 0 or greater.' });
+      return;
+    }
+    const dailyTotal = Math.max(0, Math.round(rawTotal));
+
+    // If the user changed the date on an existing ledger row, clear the old date first
+    if (previousBusinessDate && previousBusinessDate !== businessDate) {
+      clearManualEntryForDate(previousBusinessDate);
+    }
+
+    const idx = data.businessDays.findIndex((d) => d.businessDate === businessDate);
     if (idx >= 0) {
       const existing = data.businessDays[idx];
       existing.manualDailyTotal = dailyTotal;
@@ -2775,7 +2809,9 @@ export async function createApp(): Promise<Express> {
       'EDIT_DAILY_TOTAL',
       'business_day',
       businessDate,
-      `Edited daily total for ${businessDate} to ৳${dailyTotal}${note ? ` (${note})` : ''}`
+      previousBusinessDate && previousBusinessDate !== businessDate
+        ? `Moved & edited daily ledger from ${previousBusinessDate} to ${businessDate}: ৳${dailyTotal}${note ? ` (${note})` : ''}`
+        : `Saved manual daily ledger for ${businessDate}: ৳${dailyTotal}${note ? ` (${note})` : ''}`
     );
     saveDatabase(data);
     res.json({ ok: true, dailyTotal });

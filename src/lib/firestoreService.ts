@@ -572,9 +572,11 @@ export async function closeBusinessDay(
 
 export async function updateDailyTotalOverride(params: {
   businessDate: string;
+  previousBusinessDate?: string;
   dailyTotal?: number;
   note?: string;
   resetToAuto?: boolean;
+  deleteEntry?: boolean;
 }): Promise<void> {
   await apiRequest('/api/admin/business-days/edit-daily-total', {
     method: 'POST',
@@ -609,61 +611,38 @@ export function buildMonthlyOwnerSummary(params: {
   monthlyExpenses: number;
   dailyRows: MonthlyDailySummaryRow[];
 } {
-  const { monthKey, businessDays, bookings, invoices, cashMovements, products, stations } = params;
-  const dateSet = new Set<string>();
-  for (const d of businessDays) {
-    if (d.businessDate.startsWith(monthKey)) dateSet.add(d.businessDate);
-  }
-  for (const inv of invoices) {
-    if (inv.businessDate.startsWith(monthKey)) dateSet.add(inv.businessDate);
-  }
-  for (const m of cashMovements) {
-    if (m.businessDate.startsWith(monthKey)) dateSet.add(m.businessDate);
-  }
-  for (const b of bookings) {
-    if (b.bookingDate.startsWith(monthKey)) dateSet.add(b.bookingDate);
-  }
+  const { monthKey, businessDays } = params;
+  // Manual-only ledger: never auto-generate dates/amounts from POS invoices or station bookings
+  const manualDays = businessDays
+    .filter(
+      (d) =>
+        typeof d.businessDate === 'string' &&
+        d.businessDate.startsWith(monthKey) &&
+        typeof d.manualDailyTotal === 'number'
+    )
+    .sort((a, b) => b.businessDate.localeCompare(a.businessDate));
 
-  const dates = Array.from(dateSet).sort((a, b) => b.localeCompare(a));
-  const dailyRows: MonthlyDailySummaryRow[] = dates.map((dateStr) => {
-    const bDay = businessDays.find((d) => d.businessDate === dateStr);
-    const liveSnap = buildDailyReportSnapshot({
-      businessDate: dateStr,
-      businessDay: bDay,
-      bookings,
-      invoices,
-      cashMovements,
-      products,
-      stations,
-      actualClosingCash: bDay?.actualClosingCash || 0,
-    });
-    const hasManual = typeof bDay?.manualDailyTotal === 'number';
-    const baseSnap =
-      bDay?.status === 'CLOSED' && bDay.reportSnapshot ? bDay.reportSnapshot : liveSnap;
-    const calculatedNetSales =
-      baseSnap.calculatedNetSales ?? liveSnap.calculatedNetSales ?? baseSnap.netSales;
-    const finalNetSales = hasManual
-      ? Math.max(0, Math.round(bDay!.manualDailyTotal!))
-      : baseSnap.netSales;
-
+  const dailyRows: MonthlyDailySummaryRow[] = manualDays.map((bDay) => {
+    const manualAmount = Math.max(0, Math.round(bDay.manualDailyTotal || 0));
     return {
-      businessDate: dateStr,
-      calculatedNetSales,
-      finalNetSales,
-      isManuallyEdited: hasManual,
-      adjustmentNote: bDay?.manualAdjustmentNote || '',
-      gamingRevenue: baseSnap.totalGamingRevenue,
-      foodRevenue: baseSnap.drinksRevenue + baseSnap.snacksRevenue,
-      expenses: baseSnap.totalExpenses,
+      businessDate: bDay.businessDate,
+      calculatedNetSales: manualAmount,
+      finalNetSales: manualAmount,
+      isManuallyEdited: true,
+      adjustmentNote: bDay.manualAdjustmentNote || '',
+      gamingRevenue: 0,
+      foodRevenue: 0,
+      expenses: 0,
     };
   });
 
+  const monthlyTotal = dailyRows.reduce((s, r) => s + r.finalNetSales, 0);
   return {
-    monthlyTotalNet: dailyRows.reduce((s, r) => s + r.finalNetSales, 0),
-    monthlyCalculatedTotal: dailyRows.reduce((s, r) => s + r.calculatedNetSales, 0),
-    monthlyGamingRevenue: dailyRows.reduce((s, r) => s + r.gamingRevenue, 0),
-    monthlyFoodRevenue: dailyRows.reduce((s, r) => s + r.foodRevenue, 0),
-    monthlyExpenses: dailyRows.reduce((s, r) => s + r.expenses, 0),
+    monthlyTotalNet: monthlyTotal,
+    monthlyCalculatedTotal: monthlyTotal,
+    monthlyGamingRevenue: 0,
+    monthlyFoodRevenue: 0,
+    monthlyExpenses: 0,
     dailyRows,
   };
 }

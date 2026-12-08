@@ -66,6 +66,11 @@ export const DashboardOverview: React.FC<{ onNavigate: (tab: string) => void }> 
   }, [invoices, bookings, stations, cashMovements, businessDays, products, today]);
 
   const ownerSummary = useMemo(() => {
+    const todayBDay = businessDays.find((d) => d.businessDate === today);
+    const todayManualTotal =
+      typeof todayBDay?.manualDailyTotal === 'number'
+        ? Math.max(0, Math.round(todayBDay.manualDailyTotal))
+        : 0;
     const monthly = buildMonthlyOwnerSummary({
       monthKey,
       businessDays,
@@ -76,11 +81,11 @@ export const DashboardOverview: React.FC<{ onNavigate: (tab: string) => void }> 
       stations,
     });
     return {
-      dailyShares: calculateOwnerShares(kpis.totalSales),
+      dailyShares: calculateOwnerShares(todayManualTotal),
       monthlyShares: calculateOwnerShares(monthly.monthlyTotalNet),
       monthlyTotalNet: monthly.monthlyTotalNet,
     };
-  }, [monthKey, businessDays, bookings, invoices, cashMovements, products, stations, kpis.totalSales]);
+  }, [today, monthKey, businessDays, bookings, invoices, cashMovements, products, stations]);
 
   const weeklyChartData = useMemo(() => {
     const days: { date: string; label: string; gaming: number; food: number; total: number }[] = [];
