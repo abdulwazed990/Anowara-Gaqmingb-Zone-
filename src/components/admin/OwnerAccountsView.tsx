@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, CheckCircle2, Edit3, RotateCcw, Users, Wallet } from 'lucide-react';
+import { Calendar, Check, CheckCircle2, Edit3, Plus, RotateCcw, Users, Wallet, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { calculateOwnerShares } from '../../lib/defaults';
 import {
@@ -48,6 +48,16 @@ export const OwnerAccountsView: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Quick manual entry directly inside Monthly Ledger Breakdown header (supports any date)
+  const [ledgerDateInput, setLedgerDateInput] = useState<string>(today);
+  const [ledgerIncomeInput, setLedgerIncomeInput] = useState<string>('');
+  const [ledgerNoteInput, setLedgerNoteInput] = useState<string>('');
+
+  // Inline table row editor inside Monthly Ledger Breakdown table
+  const [editingRowDate, setEditingRowDate] = useState<string | null>(null);
+  const [rowTotalInput, setRowTotalInput] = useState<string>('');
+  const [rowNoteInput, setRowNoteInput] = useState<string>('');
 
   useEffect(() => {
     setDailyTotalInput(String(selectedDayReport.netSales));
@@ -100,18 +110,72 @@ export const OwnerAccountsView: React.FC = () => {
     }
   };
 
-  const handleResetDailyTotal = async () => {
+  const handleResetDailyTotal = async (targetDate = selectedDate) => {
     setStatusMsg('');
     setErrorMsg('');
     setBusy(true);
     try {
       await updateDailyTotalOverride({
-        businessDate: selectedDate,
+        businessDate: targetDate,
         resetToAuto: true,
       });
-      setStatusMsg(`Reset ${selectedDate} back to auto-calculated POS total.`);
+      if (editingRowDate === targetDate) setEditingRowDate(null);
+      setStatusMsg(`Reset ${targetDate} back to auto-calculated POS total.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to reset daily total.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveLedgerEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ledgerDateInput)) {
+      setErrorMsg('Please select a valid date (YYYY-MM-DD).');
+      return;
+    }
+    setStatusMsg('');
+    setErrorMsg('');
+    const amount = Math.max(0, Math.round(Number(ledgerIncomeInput) || 0));
+    setBusy(true);
+    try {
+      await updateDailyTotalOverride({
+        businessDate: ledgerDateInput,
+        dailyTotal: amount,
+        note: ledgerNoteInput.trim() || 'Manual end-of-day total',
+      });
+      setSelectedDate(ledgerDateInput);
+      setSelectedMonth(ledgerDateInput.slice(0, 7));
+      setLedgerIncomeInput('');
+      setLedgerNoteInput('');
+      setStatusMsg(
+        `Saved ${ledgerDateInput} daily income: ${formatBDT(amount)}. Divided 40% / 30% / 30% across owners.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save daily income.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveRowEdit = async (businessDate: string) => {
+    setStatusMsg('');
+    setErrorMsg('');
+    const amount = Math.max(0, Math.round(Number(rowTotalInput) || 0));
+    setBusy(true);
+    try {
+      await updateDailyTotalOverride({
+        businessDate,
+        dailyTotal: amount,
+        note: rowNoteInput.trim(),
+      });
+      setSelectedDate(businessDate);
+      setEditingRowDate(null);
+      setStatusMsg(
+        `Updated ${businessDate} total income to ${formatBDT(amount)}. Owner shares recalculated.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update row total.');
     } finally {
       setBusy(false);
     }
@@ -258,7 +322,7 @@ export const OwnerAccountsView: React.FC = () => {
             <button
               type="button"
               disabled={busy}
-              onClick={handleResetDailyTotal}
+              onClick={() => handleResetDailyTotal(selectedDate)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -309,28 +373,92 @@ export const OwnerAccountsView: React.FC = () => {
 
       {/* Monthly Overview & Day-by-Day Table */}
       <div className="theme-surface border theme-border rounded-xl overflow-hidden shadow-sm">
-        <div className="px-5 py-4 border-b theme-border flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <Wallet className="w-4 h-4 theme-accent-text" />
-            <span className="font-display font-bold text-base text-slate-900">
-              Monthly Ledger Breakdown ({selectedMonth})
-            </span>
+        <div className="px-5 py-4 border-b theme-border space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <Wallet className="w-4 h-4 theme-accent-text" />
+              <span className="font-display font-bold text-base text-slate-900">
+                Monthly Ledger Breakdown ({selectedMonth})
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+              <span>
+                Auto Total:{' '}
+                <strong className="font-mono text-slate-700">
+                  {formatBDT(monthlySummary.monthlyCalculatedTotal)}
+                </strong>
+              </span>
+              <span>
+                Final Monthly Net:{' '}
+                <strong className="font-mono text-sm theme-accent-text">
+                  {formatBDT(monthlySummary.monthlyTotalNet)}
+                </strong>
+              </span>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
-            <span>
-              Auto Total:{' '}
-              <strong className="font-mono text-slate-700">
-                {formatBDT(monthlySummary.monthlyCalculatedTotal)}
-              </strong>
-            </span>
-            <span>
-              Final Monthly Net:{' '}
-              <strong className="font-mono text-sm theme-accent-text">
-                {formatBDT(monthlySummary.monthlyTotalNet)}
-              </strong>
-            </span>
-          </div>
+          {/* Direct End-of-Day Manual Daily Total Income Bar inside Monthly Ledger */}
+          <form
+            onSubmit={handleSaveLedgerEntry}
+            className="theme-surface-alt border theme-border rounded-lg p-3 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end text-xs"
+          >
+            <div className="md:col-span-3">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Daily Date
+              </label>
+              <input
+                type="date"
+                required
+                value={ledgerDateInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLedgerDateInput(val);
+                  if (val.length >= 7) {
+                    setSelectedDate(val);
+                    setSelectedMonth(val.slice(0, 7));
+                  }
+                }}
+                className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 font-mono text-slate-900"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Daily Total Income (৳)
+              </label>
+              <input
+                type="number"
+                min={0}
+                required
+                value={ledgerIncomeInput}
+                onChange={(e) => setLedgerIncomeInput(e.target.value)}
+                placeholder="e.g. 4500"
+                className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 font-mono font-bold text-slate-900"
+              />
+            </div>
+            <div className="md:col-span-4">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Note (e.g. Station lag / Cash box count)
+              </label>
+              <input
+                type="text"
+                value={ledgerNoteInput}
+                onChange={(e) => setLedgerNoteInput(e.target.value)}
+                placeholder="Optional note if station/hour missed"
+                className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-slate-900"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-md theme-accent-bg font-bold whitespace-nowrap disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Save Income
+              </button>
+            </div>
+          </form>
         </div>
 
         <div className="overflow-x-auto">
@@ -351,26 +479,69 @@ export const OwnerAccountsView: React.FC = () => {
               {monthlySummary.dailyRows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-slate-500">
-                    No sales or business day records found for {selectedMonth}. Use the Daily Date editor above to enter a day manually.
+                    No sales or business day records found for {selectedMonth}. Enter a date and daily total income above.
                   </td>
                 </tr>
               ) : (
                 monthlySummary.dailyRows.map((row) => {
-                  const rowShares = calculateOwnerShares(row.finalNetSales);
+                  const isEditingThisRow = editingRowDate === row.businessDate;
+                  const liveFinal = isEditingThisRow
+                    ? Math.max(0, Math.round(Number(rowTotalInput) || 0))
+                    : row.finalNetSales;
+                  const rowShares = calculateOwnerShares(liveFinal);
                   const isCurrent = row.businessDate === selectedDate;
                   return (
                     <tr
                       key={row.businessDate}
-                      className={isCurrent ? 'bg-blue-50/60' : 'hover:bg-slate-50'}
+                      className={
+                        isEditingThisRow
+                          ? 'bg-amber-50/60'
+                          : isCurrent
+                          ? 'bg-blue-50/60'
+                          : 'hover:bg-slate-50'
+                      }
                     >
                       <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">
-                        {row.businessDate}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedDate(row.businessDate);
+                            setLedgerDateInput(row.businessDate);
+                            setEditingRowDate(row.businessDate);
+                            setRowTotalInput(String(row.finalNetSales));
+                            setRowNoteInput(row.adjustmentNote || '');
+                          }}
+                          title="Click to edit this date's daily income"
+                          className="inline-flex items-center gap-1.5 hover:underline text-left"
+                        >
+                          <span>{row.businessDate}</span>
+                          <Edit3 className="w-3 h-3 text-slate-400" />
+                        </button>
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono text-slate-600">
                         {formatBDT(row.calculatedNetSales)}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
-                        {formatBDT(row.finalNetSales)}
+                        {isEditingThisRow ? (
+                          <input
+                            type="number"
+                            min={0}
+                            autoFocus
+                            value={rowTotalInput}
+                            onChange={(e) => setRowTotalInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveRowEdit(row.businessDate);
+                              } else if (e.key === 'Escape') {
+                                setEditingRowDate(null);
+                              }
+                            }}
+                            className="w-28 px-2 py-1 rounded bg-white border border-blue-500 text-right font-mono font-bold text-slate-900"
+                          />
+                        ) : (
+                          formatBDT(row.finalNetSales)
+                        )}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono font-semibold text-blue-700">
                         {formatBDT(rowShares[0]?.amount || 0)}
@@ -382,7 +553,15 @@ export const OwnerAccountsView: React.FC = () => {
                         {formatBDT(rowShares[2]?.amount || 0)}
                       </td>
                       <td className="py-2.5 px-4">
-                        {row.isManuallyEdited ? (
+                        {isEditingThisRow ? (
+                          <input
+                            type="text"
+                            value={rowNoteInput}
+                            onChange={(e) => setRowNoteInput(e.target.value)}
+                            placeholder="Optional note"
+                            className="w-full min-w-[130px] px-2 py-1 rounded bg-white border border-slate-300 text-slate-900"
+                          />
+                        ) : row.isManuallyEdited ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
                             Edited{row.adjustmentNote ? `: ${row.adjustmentNote}` : ''}
                           </span>
@@ -390,14 +569,53 @@ export const OwnerAccountsView: React.FC = () => {
                           <span className="text-slate-500">Auto</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedDate(row.businessDate)}
-                          className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold"
-                        >
-                          Edit
-                        </button>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {isEditingThisRow ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleSaveRowEdit(row.businessDate)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50"
+                            >
+                              <Check className="w-3 h-3" />
+                              Save
+                            </button>
+                            {row.isManuallyEdited && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleResetDailyTotal(row.businessDate)}
+                                title="Reset to Auto"
+                                className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setEditingRowDate(null)}
+                              title="Cancel"
+                              className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedDate(row.businessDate);
+                              setLedgerDateInput(row.businessDate);
+                              setEditingRowDate(row.businessDate);
+                              setRowTotalInput(String(row.finalNetSales));
+                              setRowNoteInput(row.adjustmentNote || '');
+                            }}
+                            className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold"
+                          >
+                            Edit
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
