@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -27,18 +27,35 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { useApp, useNowMs } from '../../context/AppContext';
 import { acknowledgeStationAlarm, extendStationSession } from '../../lib/firestoreService';
 import { THEME_DEFINITIONS, THEME_ORDER } from '../../lib/seedData';
+import { alarmAudio, getStationTimerState } from '../../lib/utils';
 import type { PermissionKey } from '../../types';
-import { AdminSettingsAndMedia } from './AdminSettingsAndMedia';
-import { BookingsAndPreBookings } from './BookingsAndPreBookings';
-import { CatalogAndInventory } from './CatalogAndInventory';
-import { CustomersAndInvoices } from './CustomersAndInvoices';
-import { DashboardOverview } from './DashboardOverview';
 import { PosTerminal } from './PosTerminal';
-import { ReportsAndCash } from './ReportsAndCash';
 import { StationControlView } from './StationControlView';
+
+const DashboardOverview = lazy(() =>
+  import('./DashboardOverview').then((m) => ({ default: m.DashboardOverview }))
+);
+const OwnerAccountsView = lazy(() =>
+  import('./OwnerAccountsView').then((m) => ({ default: m.OwnerAccountsView }))
+);
+const ReportsAndCash = lazy(() =>
+  import('./ReportsAndCash').then((m) => ({ default: m.ReportsAndCash }))
+);
+const BookingsAndPreBookings = lazy(() =>
+  import('./BookingsAndPreBookings').then((m) => ({ default: m.BookingsAndPreBookings }))
+);
+const CatalogAndInventory = lazy(() =>
+  import('./CatalogAndInventory').then((m) => ({ default: m.CatalogAndInventory }))
+);
+const CustomersAndInvoices = lazy(() =>
+  import('./CustomersAndInvoices').then((m) => ({ default: m.CustomersAndInvoices }))
+);
+const AdminSettingsAndMedia = lazy(() =>
+  import('./AdminSettingsAndMedia').then((m) => ({ default: m.AdminSettingsAndMedia }))
+);
 
 interface NavItem {
   id: PermissionKey;
@@ -58,6 +75,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: 'customers', label: 'Customers', icon: Users },
   { id: 'invoices', label: 'Invoices & Tokens', icon: FileText },
   { id: 'reports', label: 'Daily Reports', icon: BarChart3 },
+  { id: 'owners', label: 'Owner Accounts (40/30/30)', icon: Wallet },
   { id: 'cash', label: 'Cash Management', icon: Wallet },
   { id: 'media', label: 'Gallery & Logo', icon: Image },
   { id: 'website_settings', label: 'Website Settings', icon: Globe },
@@ -65,6 +83,84 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: 'logs', label: 'Activity Logs', icon: Activity },
   { id: 'admin_settings', label: 'Admin Settings', icon: Settings },
 ];
+
+const AdminAlarmBanner: React.FC<{ onGoToPos: () => void }> = ({ onGoToPos }) => {
+  const { stations, bookings, publicSettings, adminSettings, staffProfile, isAdminView } = useApp();
+  const nowMs = useNowMs();
+
+  const alarmStations = useMemo(() => {
+    return stations.filter((st) => {
+      if (st.alarmAcknowledged) return false;
+      if (st.status !== 'RUNNING' && st.status !== 'COMPLETED') return false;
+      return getStationTimerState(st, nowMs).isTimeCompleted;
+    });
+  }, [stations, nowMs]);
+
+  useEffect(() => {
+    if (staffProfile && isAdminView && adminSettings.alarmSoundEnabled && alarmStations.length > 0) {
+      alarmAudio.start();
+    } else {
+      alarmAudio.stop();
+    }
+    return () => alarmAudio.stop();
+  }, [staffProfile, isAdminView, adminSettings.alarmSoundEnabled, alarmStations.length]);
+
+  if (!staffProfile || alarmStations.length === 0) return null;
+
+  return (
+    <div className="no-print bg-red-50 border-b border-red-300 px-4 sm:px-6 py-3 space-y-2">
+      {alarmStations.map((st) => {
+        const b = bookings.find((bk) => bk.id === st.currentBookingId);
+        return (
+          <div key={st.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 text-red-900 font-semibold">
+              <Bell className="w-4 h-4 text-red-600 shrink-0" />
+              <span>
+                TIME COMPLETED: {st.name} — Player: {b?.customerName || 'Customer'} (
+                {st.selectedGameName})
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() =>
+                  extendStationSession(
+                    st,
+                    b,
+                    30,
+                    publicSettings,
+                    staffProfile.email,
+                    staffProfile.role
+                  )
+                }
+                className="px-3 py-1.5 rounded theme-accent-bg font-semibold"
+              >
+                Extend +30m
+              </button>
+              <button
+                onClick={() => {
+                  void acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role);
+                  onGoToPos();
+                }}
+                className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+              >
+                Checkout in POS
+              </button>
+              <button
+                onClick={() =>
+                  acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role)
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-red-300 bg-white text-red-700 hover:bg-red-100 font-semibold"
+              >
+                <BellOff className="w-3.5 h-3.5" />
+                Acknowledge
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
 
 export const AdminPortal: React.FC = () => {
   const {
@@ -80,8 +176,6 @@ export const AdminPortal: React.FC = () => {
     hasPermission,
     activeTheme,
     setActiveTheme,
-    alarmStations,
-    bookings,
     publicSettings,
     setIsAdminView,
   } = useApp();
@@ -377,100 +471,54 @@ export const AdminPortal: React.FC = () => {
         </header>
 
         {/* Global TIME COMPLETED Alarm Alert Banner */}
-        {alarmStations.length > 0 && (
-          <div className="no-print bg-red-50 border-b border-red-300 px-4 sm:px-6 py-3 space-y-2">
-            {alarmStations.map((st) => {
-              const b = bookings.find((bk) => bk.id === st.currentBookingId);
-              return (
-                <div
-                  key={st.id}
-                  className="flex flex-wrap items-center justify-between gap-3 text-xs"
-                >
-                  <div className="flex items-center gap-2.5 text-red-900 font-semibold">
-                    <Bell className="w-4 h-4 text-red-600 shrink-0" />
-                    <span>
-                      TIME COMPLETED: {st.name} — Player: {b?.customerName || 'Customer'} (
-                      {st.selectedGameName})
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() =>
-                        extendStationSession(
-                          st,
-                          b,
-                          30,
-                          publicSettings,
-                          staffProfile.email,
-                          staffProfile.role
-                        )
-                      }
-                      className="px-3 py-1.5 rounded theme-accent-bg font-semibold"
-                    >
-                      Extend +30m
-                    </button>
-                    <button
-                      onClick={() => {
-                        void acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role);
-                        setActiveTab('pos');
-                      }}
-                      className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
-                    >
-                      Checkout in POS
-                    </button>
-                    <button
-                      onClick={() =>
-                        acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role)
-                      }
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-red-300 bg-white text-red-700 hover:bg-red-100 font-semibold"
-                    >
-                      <BellOff className="w-3.5 h-3.5" />
-                      Acknowledge
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+        <AdminAlarmBanner onGoToPos={() => setActiveTab('pos')} />
 
         {/* Active Module Viewport */}
         <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
-          {effectiveTab === 'dashboard' && (
-            <DashboardOverview onNavigate={(t) => setActiveTab(t as PermissionKey)} />
-          )}
-          {effectiveTab === 'pos' && <PosTerminal />}
-          {effectiveTab === 'stations' && (
-            <StationControlView onGoToPos={() => setActiveTab('pos')} />
-          )}
-          {effectiveTab === 'bookings' && (
-            <BookingsAndPreBookings
-              mode="ALL_BOOKINGS"
-              onGoToStations={() => setActiveTab('stations')}
-            />
-          )}
-          {effectiveTab === 'prebookings' && (
-            <BookingsAndPreBookings
-              mode="PREBOOKINGS"
-              onGoToStations={() => setActiveTab('stations')}
-            />
-          )}
-          {effectiveTab === 'games' && <CatalogAndInventory section="GAMES" />}
-          {effectiveTab === 'products' && <CatalogAndInventory section="PRODUCTS" />}
-          {effectiveTab === 'inventory' && <CatalogAndInventory section="INVENTORY" />}
-          {effectiveTab === 'customers' && <CustomersAndInvoices mode="CUSTOMERS" />}
-          {effectiveTab === 'invoices' && <CustomersAndInvoices mode="INVOICES" />}
-          {effectiveTab === 'reports' && <ReportsAndCash mode="REPORTS" />}
-          {effectiveTab === 'cash' && <ReportsAndCash mode="CASH" />}
-          {effectiveTab === 'media' && <AdminSettingsAndMedia section="MEDIA" />}
-          {effectiveTab === 'website_settings' && (
-            <AdminSettingsAndMedia section="WEBSITE_SETTINGS" />
-          )}
-          {effectiveTab === 'staff' && <AdminSettingsAndMedia section="STAFF" />}
-          {effectiveTab === 'logs' && <AdminSettingsAndMedia section="LOGS" />}
-          {effectiveTab === 'admin_settings' && (
-            <AdminSettingsAndMedia section="ADMIN_SETTINGS" />
-          )}
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-xs font-medium text-slate-500">
+                Loading module...
+              </div>
+            }
+          >
+            {effectiveTab === 'dashboard' && (
+              <DashboardOverview onNavigate={(t) => setActiveTab(t as PermissionKey)} />
+            )}
+            {effectiveTab === 'pos' && <PosTerminal />}
+            {effectiveTab === 'stations' && (
+              <StationControlView onGoToPos={() => setActiveTab('pos')} />
+            )}
+            {effectiveTab === 'bookings' && (
+              <BookingsAndPreBookings
+                mode="ALL_BOOKINGS"
+                onGoToStations={() => setActiveTab('stations')}
+              />
+            )}
+            {effectiveTab === 'prebookings' && (
+              <BookingsAndPreBookings
+                mode="PREBOOKINGS"
+                onGoToStations={() => setActiveTab('stations')}
+              />
+            )}
+            {effectiveTab === 'games' && <CatalogAndInventory section="GAMES" />}
+            {effectiveTab === 'products' && <CatalogAndInventory section="PRODUCTS" />}
+            {effectiveTab === 'inventory' && <CatalogAndInventory section="INVENTORY" />}
+            {effectiveTab === 'customers' && <CustomersAndInvoices mode="CUSTOMERS" />}
+            {effectiveTab === 'invoices' && <CustomersAndInvoices mode="INVOICES" />}
+            {effectiveTab === 'reports' && <ReportsAndCash mode="REPORTS" />}
+            {effectiveTab === 'owners' && <OwnerAccountsView />}
+            {effectiveTab === 'cash' && <ReportsAndCash mode="CASH" />}
+            {effectiveTab === 'media' && <AdminSettingsAndMedia section="MEDIA" />}
+            {effectiveTab === 'website_settings' && (
+              <AdminSettingsAndMedia section="WEBSITE_SETTINGS" />
+            )}
+            {effectiveTab === 'staff' && <AdminSettingsAndMedia section="STAFF" />}
+            {effectiveTab === 'logs' && <AdminSettingsAndMedia section="LOGS" />}
+            {effectiveTab === 'admin_settings' && (
+              <AdminSettingsAndMedia section="ADMIN_SETTINGS" />
+            )}
+          </Suspense>
         </main>
       </div>
     </div>

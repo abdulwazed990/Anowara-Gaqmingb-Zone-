@@ -21,13 +21,12 @@ import {
   Trash2,
   Unlock,
   User,
-  XCircle,
 } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { useApp, useNowMs } from '../../context/AppContext';
 import {
   buildDailyReportSnapshot,
-  cancelStationWithProRataRefund,
   closeBusinessDay,
+  completeAndFreeStationNoRefund,
   extendStationSession,
   moveActiveStation,
   openBusinessDay,
@@ -48,7 +47,7 @@ import {
   getStationTimerState,
   getTodayDateStr,
 } from '../../lib/utils';
-import { calculateEarlyCancelSettlement, CRASH_BUFFER_MINUTES } from '../../lib/defaults';
+import { CRASH_BUFFER_MINUTES } from '../../lib/defaults';
 import type {
   Booking,
   DailyReportSnapshot,
@@ -87,8 +86,8 @@ export const PosTerminal: React.FC = () => {
     publicSettings,
     adminSettings,
     staffProfile,
-    nowMs,
   } = useApp();
+  const nowMs = useNowMs();
 
   const todayDate = getTodayDateStr();
   const [posStep, setPosStep] = useState<'ORDER' | 'CASHBACK'>('ORDER');
@@ -125,8 +124,7 @@ export const PosTerminal: React.FC = () => {
   const [posMessage, setPosMessage] = useState('');
   const [posError, setPosError] = useState('');
   const [showMoveStationPicker, setShowMoveStationPicker] = useState(false);
-  const [showCancelRefundPanel, setShowCancelRefundPanel] = useState(false);
-  const [customKeepChargeInput, setCustomKeepChargeInput] = useState('');
+  const [confirmFinishEarly, setConfirmFinishEarly] = useState(false);
 
   // Direct auto-print payload (renders off-screen .print-root & prints with NO preview popup)
   const [autoPrintPayload, setAutoPrintPayload] = useState<AutoPrintPayload | null>(null);
@@ -363,33 +361,13 @@ export const PosTerminal: React.FC = () => {
     [stations, selectedStation, nowMs]
   );
 
-  const earlyCancelSettlement = useMemo(() => {
-    if (!selectedStation || !stationIsOccupied || !stationTimer) return null;
-    return calculateEarlyCancelSettlement({
-      elapsedActiveMs: stationTimer.elapsedActiveMs,
-      bookedDurationMinutes: selectedStation.bookedDurationMinutes,
-      isUnlimited: selectedStation.isUnlimited,
-      paidGamingAmount: alreadyPaidGamingAmount,
-      halfHourRate: publicSettings.halfHourRate,
-      hourlyRate: publicSettings.hourlyRate,
-    });
-  }, [
-    selectedStation,
-    stationIsOccupied,
-    stationTimer,
-    alreadyPaidGamingAmount,
-    publicSettings.halfHourRate,
-    publicSettings.hourlyRate,
-  ]);
-
   const handleSelectStation = (stId: string) => {
     setSelectedStationId(stId);
     setIncludeActiveStationBill(true);
     setKeepStationRunningOnFoodCheckout(true);
     setIncludeNewGameInBill(true);
     setShowMoveStationPicker(false);
-    setShowCancelRefundPanel(false);
-    setCustomKeepChargeInput('');
+    setConfirmFinishEarly(false);
     setPosError('');
   };
 
@@ -403,8 +381,7 @@ export const PosTerminal: React.FC = () => {
       await moveActiveStation(selectedStation.id, targetStationId);
       setSelectedStationId(targetStationId);
       setShowMoveStationPicker(false);
-      setShowCancelRefundPanel(false);
-      setCustomKeepChargeInput('');
+      setConfirmFinishEarly(false);
       setPosMessage(`Moved active session from ${fromName} to ${targetName}.`);
     } catch (err) {
       setPosError(err instanceof Error ? err.message : 'Could not change station.');
@@ -413,30 +390,22 @@ export const PosTerminal: React.FC = () => {
     }
   };
 
-  const handleConfirmCancelRefund = async () => {
-    if (!selectedStation || !earlyCancelSettlement) return;
+  const handleFinishEarlyNoRefund = async () => {
+    if (!selectedStation) return;
     setPosError('');
     setPosMessage('');
     setBusy(true);
     try {
-      const hasCustom = customKeepChargeInput.trim() !== '';
-      const result = await cancelStationWithProRataRefund({
-        stationId: selectedStation.id,
-        customKeptGamingCharge: hasCustom
-          ? Math.max(0, Math.round(Number(customKeepChargeInput) || 0))
-          : undefined,
-        reason: 'Early exit from POS',
-      });
-      setShowCancelRefundPanel(false);
+      const result = await completeAndFreeStationNoRefund(selectedStation.id);
+      setConfirmFinishEarly(false);
       setShowMoveStationPicker(false);
-      setCustomKeepChargeInput('');
       setPosMessage(
-        `${selectedStation.name} cancelled after ${result.playedMinutes}m (${result.remainingMinutes}m left). Kept: ${formatBDT(
-          result.keptGamingCharge
-        )} | Refunded: ${formatBDT(result.refundAmount)}.`
+        `${selectedStation.name} finished early — full charge (${formatBDT(
+          result.fullCharge
+        )}) retained (No Refund). Station is now FREE.`
       );
     } catch (err) {
-      setPosError(err instanceof Error ? err.message : 'Could not cancel station.');
+      setPosError(err instanceof Error ? err.message : 'Could not finish station early.');
     } finally {
       setBusy(false);
     }
@@ -1134,7 +1103,7 @@ export const PosTerminal: React.FC = () => {
                           type="button"
                           onClick={() => {
                             setShowMoveStationPicker((prev) => !prev);
-                            setShowCancelRefundPanel(false);
+                            setConfirmFinishEarly(false);
                           }}
                           className={`flex items-center gap-1.5 py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors ${
                             showMoveStationPicker
@@ -1146,22 +1115,23 @@ export const PosTerminal: React.FC = () => {
                           Change Station
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowCancelRefundPanel((prev) => !prev);
-                          setShowMoveStationPicker(false);
-                          setCustomKeepChargeInput('');
-                        }}
-                        className={`flex items-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors ${
-                          showCancelRefundPanel
-                            ? 'bg-red-700 text-white'
-                            : 'bg-red-600 hover:bg-red-500 text-white'
-                        }`}
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Cancel &amp; Refund
-                      </button>
+                      {alreadyPaidGamingAmount > 0 && selectedStation.status !== 'COMPLETED' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmFinishEarly((prev) => !prev);
+                            setShowMoveStationPicker(false);
+                          }}
+                          className={`flex items-center gap-1.5 py-1.5 px-3 rounded-lg border text-xs font-semibold transition-colors ${
+                            confirmFinishEarly
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Finish Early (No Refund)
+                        </button>
+                      )}
                       {selectedStation.status !== 'COMPLETED' && alreadyPaidGamingAmount === 0 && (
                         <button
                           type="button"
@@ -1233,100 +1203,34 @@ export const PosTerminal: React.FC = () => {
                       </div>
                     )}
 
-                    {showCancelRefundPanel && earlyCancelSettlement && (() => {
-                      const hasCustomKept = customKeepChargeInput.trim() !== '';
-                      const maxKeptLimit =
-                        alreadyPaidGamingAmount > 0
-                          ? alreadyPaidGamingAmount
-                          : earlyCancelSettlement.usedGamingCharge;
-                      const previewKept = hasCustomKept
-                        ? Math.min(
-                            maxKeptLimit,
-                            Math.max(0, Math.round(Number(customKeepChargeInput) || 0))
-                          )
-                        : earlyCancelSettlement.usedGamingCharge;
-                      const previewRefund =
-                        alreadyPaidGamingAmount > 0
-                          ? Math.max(0, alreadyPaidGamingAmount - previewKept)
-                          : 0;
-
-                      return (
-                        <div className="rounded-xl border border-red-200 bg-red-50/70 p-3.5 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="font-bold text-red-900">
-                              Early Cancel &amp; Pro-Rata Settlement ({selectedStation.name})
-                            </span>
-                            <span className="font-mono text-slate-700">
-                              Played: <strong>{earlyCancelSettlement.playedMinutes}m</strong> · Left:{' '}
-                              <strong>{earlyCancelSettlement.remainingMinutes}m</strong> · Paid:{' '}
-                              <strong>{formatBDT(alreadyPaidGamingAmount)}</strong>
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                            <div className="sm:col-span-6">
-                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                Keep Gaming Charge (৳) — Auto: {formatBDT(earlyCancelSettlement.usedGamingCharge)}
-                              </label>
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={maxKeptLimit}
-                                  value={customKeepChargeInput}
-                                  onChange={(e) => setCustomKeepChargeInput(e.target.value)}
-                                  placeholder={String(earlyCancelSettlement.usedGamingCharge)}
-                                  className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-sm font-mono font-bold text-slate-900"
-                                />
-                                {maxKeptLimit >= 10 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setCustomKeepChargeInput('10')}
-                                    className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-mono font-bold text-slate-700 shrink-0"
-                                  >
-                                    ৳10
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setCustomKeepChargeInput('0')}
-                                  className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-mono font-bold text-slate-700 shrink-0"
-                                >
-                                  ৳0
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="sm:col-span-3 bg-white border border-emerald-200 rounded-lg px-3 py-1.5">
-                              <div className="text-[10px] font-bold text-slate-500 uppercase">
-                                Refund to Return
-                              </div>
-                              <div className="font-mono text-base font-extrabold text-emerald-700 tabular-nums">
-                                {formatBDT(previewRefund)}
-                              </div>
-                            </div>
-
-                            <div className="sm:col-span-3 flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={handleConfirmCancelRefund}
-                                className="flex-1 py-2 px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold whitespace-nowrap disabled:opacity-50"
-                              >
-                                Confirm Cancel
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setShowCancelRefundPanel(false)}
-                                className="py-2 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
-                              >
-                                Back
-                              </button>
-                            </div>
-                          </div>
+                    {confirmFinishEarly && (
+                      <div className="rounded-xl border border-emerald-300 bg-emerald-50/80 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-xs text-emerald-950">
+                          <strong>Finish Early (No Refund):</strong> Full payment (
+                          <span className="font-mono font-bold">
+                            {formatBDT(alreadyPaidGamingAmount || currentStationBill)}
+                          </span>
+                          ) stays recorded and {selectedStation.name} becomes FREE immediately.
                         </div>
-                      );
-                    })()}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={handleFinishEarlyNoRefund}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
+                          >
+                            Confirm Free Station
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmFinishEarly(false)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+                          >
+                            Back
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : !stationIsFree ? (
                   <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-center gap-2 font-semibold">

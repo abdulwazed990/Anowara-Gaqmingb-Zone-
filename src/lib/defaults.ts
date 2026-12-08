@@ -74,6 +74,49 @@ export function extractDisplayUsername(usernameOrEmail: string): string {
   return clean;
 }
 
+export interface OwnerProfileConfig {
+  id: string;
+  name: string;
+  roleLabel: string;
+  sharePercent: number;
+}
+
+export const OWNER_PROFILES: OwnerProfileConfig[] = [
+  {
+    id: 'owner_wazed',
+    name: 'MD Abdul Wazed',
+    roleLabel: 'Our Account (40%)',
+    sharePercent: 40,
+  },
+  {
+    id: 'owner_rifat',
+    name: 'Rifat Primex',
+    roleLabel: 'Partner Account (30%)',
+    sharePercent: 30,
+  },
+  {
+    id: 'owner_sojib',
+    name: 'Sojib primex',
+    roleLabel: 'Partner Account (30%)',
+    sharePercent: 30,
+  },
+];
+
+export function calculateOwnerShares(totalAmount: number): {
+  owner: OwnerProfileConfig;
+  amount: number;
+}[] {
+  const safeTotal = Math.max(0, Math.round(Number(totalAmount) || 0));
+  const wazedShare = Math.round(safeTotal * 0.4);
+  const rifatShare = Math.round(safeTotal * 0.3);
+  const sojibShare = Math.max(0, safeTotal - wazedShare - rifatShare);
+  const amounts = [wazedShare, rifatShare, sojibShare];
+  return OWNER_PROFILES.map((owner, idx) => ({
+    owner,
+    amount: amounts[idx] || 0,
+  }));
+}
+
 export const ALL_PERMISSIONS: PermissionKey[] = [
   'dashboard',
   'pos',
@@ -86,6 +129,7 @@ export const ALL_PERMISSIONS: PermissionKey[] = [
   'customers',
   'invoices',
   'reports',
+  'owners',
   'cash',
   'media',
   'website_settings',
@@ -108,6 +152,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<'SUPER_ADMIN' | 'MANAGER' | 'CASHI
     'customers',
     'invoices',
     'reports',
+    'owners',
     'cash',
     'media',
     'website_settings',

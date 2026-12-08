@@ -33,20 +33,22 @@ async function apiRequest<T>(
   options: { method?: string; body?: unknown; requireAuth?: boolean } = {}
 ): Promise<T> {
   const { method = 'GET', body, requireAuth = true } = options;
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
   if (requireAuth) {
-    if (!activeSessionToken) {
-      throw new Error('Staff session expired. Please sign in again.');
+    if (activeSessionToken) {
+      headers['Authorization'] = `Bearer ${activeSessionToken}`;
     }
-    headers['Authorization'] = `Bearer ${activeSessionToken}`;
   }
 
   const res = await fetch(url, {
     method,
     headers,
+    credentials: 'same-origin',
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
@@ -219,27 +221,13 @@ export async function moveActiveStation(
   );
 }
 
-export async function cancelStationWithProRataRefund(params: {
-  stationId: string;
-  customKeptGamingCharge?: number;
-  reason?: string;
-}): Promise<{
-  keptGamingCharge: number;
-  refundAmount: number;
-  playedMinutes: number;
-  remainingMinutes: number;
-  invoice?: Invoice;
-}> {
-  return apiRequest(
-    `/api/admin/stations/${encodeURIComponent(params.stationId)}/cancel-refund`,
+export async function completeAndFreeStationNoRefund(
+  stationId: string
+): Promise<{ fullCharge: number }> {
+  return apiRequest<{ fullCharge: number }>(
+    `/api/admin/stations/${encodeURIComponent(stationId)}/complete-free`,
     {
       method: 'POST',
-      body: {
-        ...(params.customKeptGamingCharge !== undefined
-          ? { customKeptGamingCharge: params.customKeptGamingCharge }
-          : {}),
-        ...(params.reason ? { reason: params.reason } : {}),
-      },
     }
   );
 }
@@ -473,7 +461,11 @@ export function buildDailyReportSnapshot(params: {
   const refunds = dayMovements
     .filter((m) => m.type === 'REFUND')
     .reduce((s, m) => s + m.amount, 0);
-  const netSales = Math.max(0, grossSales - discounts - refunds);
+  const calculatedNetSales = Math.max(0, grossSales - discounts - refunds);
+  const hasManualDailyTotal = typeof businessDay?.manualDailyTotal === 'number';
+  const netSales = hasManualDailyTotal
+    ? Math.max(0, Math.round(businessDay!.manualDailyTotal!))
+    : calculatedNetSales;
 
   const cashReceived = dayMovements
     .filter((m) => m.type === 'SALE_CASH' || m.type === 'DUE_COLLECTION')
@@ -508,6 +500,8 @@ export function buildDailyReportSnapshot(params: {
     grossSales,
     discounts,
     refunds,
+    calculatedNetSales,
+    ...(hasManualDailyTotal ? { manualDailyTotal: netSales } : {}),
     netSales,
     cashReceived,
     mobileReceived,
@@ -530,6 +524,104 @@ export async function closeBusinessDay(
     method: 'POST',
     body: { snapshot },
   });
+}
+
+export async function updateDailyTotalOverride(params: {
+  businessDate: string;
+  dailyTotal?: number;
+  note?: string;
+  resetToAuto?: boolean;
+}): Promise<void> {
+  await apiRequest('/api/admin/business-days/edit-daily-total', {
+    method: 'POST',
+    body: params,
+  });
+}
+
+export interface MonthlyDailySummaryRow {
+  businessDate: string;
+  calculatedNetSales: number;
+  finalNetSales: number;
+  isManuallyEdited: boolean;
+  adjustmentNote: string;
+  gamingRevenue: number;
+  foodRevenue: number;
+  expenses: number;
+}
+
+export function buildMonthlyOwnerSummary(params: {
+  monthKey: string;
+  businessDays: BusinessDay[];
+  bookings: Booking[];
+  invoices: Invoice[];
+  cashMovements: CashMovement[];
+  products: Product[];
+  stations: Station[];
+}): {
+  monthlyTotalNet: number;
+  monthlyCalculatedTotal: number;
+  monthlyGamingRevenue: number;
+  monthlyFoodRevenue: number;
+  monthlyExpenses: number;
+  dailyRows: MonthlyDailySummaryRow[];
+} {
+  const { monthKey, businessDays, bookings, invoices, cashMovements, products, stations } = params;
+  const dateSet = new Set<string>();
+  for (const d of businessDays) {
+    if (d.businessDate.startsWith(monthKey)) dateSet.add(d.businessDate);
+  }
+  for (const inv of invoices) {
+    if (inv.businessDate.startsWith(monthKey)) dateSet.add(inv.businessDate);
+  }
+  for (const m of cashMovements) {
+    if (m.businessDate.startsWith(monthKey)) dateSet.add(m.businessDate);
+  }
+  for (const b of bookings) {
+    if (b.bookingDate.startsWith(monthKey)) dateSet.add(b.bookingDate);
+  }
+
+  const dates = Array.from(dateSet).sort((a, b) => b.localeCompare(a));
+  const dailyRows: MonthlyDailySummaryRow[] = dates.map((dateStr) => {
+    const bDay = businessDays.find((d) => d.businessDate === dateStr);
+    const liveSnap = buildDailyReportSnapshot({
+      businessDate: dateStr,
+      businessDay: bDay,
+      bookings,
+      invoices,
+      cashMovements,
+      products,
+      stations,
+      actualClosingCash: bDay?.actualClosingCash || 0,
+    });
+    const hasManual = typeof bDay?.manualDailyTotal === 'number';
+    const baseSnap =
+      bDay?.status === 'CLOSED' && bDay.reportSnapshot ? bDay.reportSnapshot : liveSnap;
+    const calculatedNetSales =
+      baseSnap.calculatedNetSales ?? liveSnap.calculatedNetSales ?? baseSnap.netSales;
+    const finalNetSales = hasManual
+      ? Math.max(0, Math.round(bDay!.manualDailyTotal!))
+      : baseSnap.netSales;
+
+    return {
+      businessDate: dateStr,
+      calculatedNetSales,
+      finalNetSales,
+      isManuallyEdited: hasManual,
+      adjustmentNote: bDay?.manualAdjustmentNote || '',
+      gamingRevenue: baseSnap.totalGamingRevenue,
+      foodRevenue: baseSnap.drinksRevenue + baseSnap.snacksRevenue,
+      expenses: baseSnap.totalExpenses,
+    };
+  });
+
+  return {
+    monthlyTotalNet: dailyRows.reduce((s, r) => s + r.finalNetSales, 0),
+    monthlyCalculatedTotal: dailyRows.reduce((s, r) => s + r.calculatedNetSales, 0),
+    monthlyGamingRevenue: dailyRows.reduce((s, r) => s + r.gamingRevenue, 0),
+    monthlyFoodRevenue: dailyRows.reduce((s, r) => s + r.foodRevenue, 0),
+    monthlyExpenses: dailyRows.reduce((s, r) => s + r.expenses, 0),
+    dailyRows,
+  };
 }
 
 export async function addCashMovementRecord(params: {

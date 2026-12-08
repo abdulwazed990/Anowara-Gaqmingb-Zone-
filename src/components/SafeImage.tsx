@@ -11,6 +11,8 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   fallbackSrc = IMAGE_ASSETS.stationShowcase,
   alt = '',
   className = '',
+  loading = 'lazy',
+  decoding = 'async',
   ...rest
 }) => {
   const [resolvedSrc, setResolvedSrc] = useState<string>(src || fallbackSrc);
@@ -23,6 +25,8 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     <img
       src={resolvedSrc}
       alt={alt}
+      loading={loading}
+      decoding={decoding}
       referrerPolicy="no-referrer"
       onError={() => {
         if (resolvedSrc !== fallbackSrc) {

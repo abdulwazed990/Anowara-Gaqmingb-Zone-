@@ -55,6 +55,7 @@ export type PermissionKey =
   | 'customers'
   | 'invoices'
   | 'reports'
+  | 'owners'
   | 'cash'
   | 'media'
   | 'website_settings'
@@ -306,6 +307,8 @@ export interface DailyReportSnapshot {
   grossSales: number;
   discounts: number;
   refunds: number;
+  calculatedNetSales?: number;
+  manualDailyTotal?: number;
   netSales: number;
   cashReceived: number;
   mobileReceived: number;
@@ -328,6 +331,10 @@ export interface BusinessDay {
   expectedClosingCash?: number;
   actualClosingCash?: number;
   cashDifference?: number;
+  manualDailyTotal?: number;
+  manualAdjustmentNote?: string;
+  manualUpdatedAt?: number;
+  manualUpdatedBy?: string;
   closedByEmail?: string;
   reportSnapshot?: DailyReportSnapshot;
   createdAt?: unknown;

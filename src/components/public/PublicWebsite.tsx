@@ -18,7 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { useApp, useNowMs } from '../../context/AppContext';
 import { submitPublicPreBooking } from '../../lib/firestoreService';
 import {
   IMAGE_ASSETS,
@@ -37,7 +37,7 @@ import {
   isSafeImageUrl,
   TIME_SLOTS_LIST,
 } from '../../lib/utils';
-import type { GameCategory } from '../../types';
+import type { GameCategory, Station } from '../../types';
 import { SafeImage } from '../SafeImage';
 
 const GAME_FILTERS: ('All' | GameCategory)[] = [
@@ -50,6 +50,92 @@ const GAME_FILTERS: ('All' | GameCategory)[] = [
   'Kids-Friendly',
 ];
 
+const PublicStationsGrid: React.FC<{
+  stations: Station[];
+  onReserveStation: (stationId: string) => void;
+}> = ({ stations, onReserveStation }) => {
+  const nowMs = useNowMs();
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      {stations.map((st) => {
+        const timer = getStationTimerState(st, nowMs);
+        const isAutoExpired = st.status === 'RUNNING' && !st.isUnlimited && timer.isTimeCompleted;
+        const isAvail = st.status === 'AVAILABLE' || isAutoExpired;
+        const isRunning = st.status === 'RUNNING' && !isAutoExpired;
+        const isPaused = st.status === 'PAUSED';
+        const isMaint = st.status === 'MAINTENANCE';
+
+        return (
+          <div
+            key={st.id}
+            className="theme-surface border theme-border rounded-xl p-6 flex flex-col justify-between gap-5 shadow-sm hover:shadow-md transition-all"
+          >
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="font-display font-bold text-xl text-slate-900">{st.name}</h3>
+                  <div className="text-xs text-slate-500 mt-1">
+                    {st.consoleModel} · {st.displaySpec}
+                  </div>
+                </div>
+                <span
+                  className={`text-xs font-bold tracking-wide shrink-0 ${
+                    isAvail
+                      ? 'text-emerald-700'
+                      : isRunning
+                      ? 'theme-accent-text'
+                      : isPaused
+                      ? 'text-amber-700'
+                      : isMaint
+                      ? 'text-slate-500'
+                      : 'text-red-600'
+                  }`}
+                >
+                  {isAvail ? 'AVAILABLE' : st.status}
+                </span>
+              </div>
+
+              <div className="pt-3 border-t theme-border space-y-2 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Active Title</span>
+                  <span className="text-slate-900 font-medium truncate max-w-[180px]">
+                    {st.selectedGameName || 'Ready for Selection'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Session Timer</span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {isRunning || isPaused
+                      ? st.isUnlimited
+                        ? `Elapsed ${formatCountdownMs(timer.elapsedActiveMs)}`
+                        : `${formatCountdownMs(timer.remainingMs)} left`
+                      : 'Open'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              disabled={isMaint}
+              onClick={() => onReserveStation(st.id)}
+              className={`w-full py-2.5 px-4 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                isMaint
+                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
+                  : isAvail
+                  ? 'theme-accent-bg shadow-sm'
+                  : 'border border-slate-300 bg-white hover:border-[var(--theme-accent)] text-slate-800'
+              }`}
+            >
+              {isMaint ? 'Under Maintenance' : `Reserve ${st.name}`}
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 export const PublicWebsite: React.FC = () => {
   const {
     publicSettings,
@@ -57,7 +143,6 @@ export const PublicWebsite: React.FC = () => {
     games,
     products,
     availabilitySlots,
-    nowMs,
     activeTheme,
     setActiveTheme,
     setIsAdminView,
@@ -363,6 +448,8 @@ export const PublicWebsite: React.FC = () => {
             src={heroVisual}
             fallbackSrc={heroFallback}
             alt="ANOWARA GAMING ZONE lounge interior"
+            loading="eager"
+            fetchPriority="high"
             className="absolute inset-0 w-full h-full object-cover"
           />
           <div
@@ -541,84 +628,10 @@ export const PublicWebsite: React.FC = () => {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {stations.map((st) => {
-              const timer = getStationTimerState(st, nowMs);
-              const isAutoExpired = st.status === 'RUNNING' && !st.isUnlimited && timer.isTimeCompleted;
-              const isAvail = st.status === 'AVAILABLE' || isAutoExpired;
-              const isRunning = st.status === 'RUNNING' && !isAutoExpired;
-              const isPaused = st.status === 'PAUSED';
-              const isMaint = st.status === 'MAINTENANCE';
-
-              return (
-                <div
-                  key={st.id}
-                  className="theme-surface border theme-border rounded-xl p-6 flex flex-col justify-between gap-5 shadow-sm hover:shadow-md transition-all"
-                >
-                  <div className="space-y-4">
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <h3 className="font-display font-bold text-xl text-slate-900">
-                          {st.name}
-                        </h3>
-                        <div className="text-xs text-slate-500 mt-1">
-                          {st.consoleModel} · {st.displaySpec}
-                        </div>
-                      </div>
-                      <span
-                        className={`text-xs font-bold tracking-wide shrink-0 ${
-                          isAvail
-                            ? 'text-emerald-700'
-                            : isRunning
-                            ? 'theme-accent-text'
-                            : isPaused
-                            ? 'text-amber-700'
-                            : isMaint
-                            ? 'text-slate-500'
-                            : 'text-red-600'
-                        }`}
-                      >
-                        {isAvail ? 'AVAILABLE' : st.status}
-                      </span>
-                    </div>
-
-                    <div className="pt-3 border-t theme-border space-y-2 text-sm">
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-500">Active Title</span>
-                        <span className="text-slate-900 font-medium truncate max-w-[180px]">
-                          {st.selectedGameName || 'Ready for Selection'}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-500">Session Timer</span>
-                        <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                          {isRunning || isPaused
-                            ? st.isUnlimited
-                              ? `Elapsed ${formatCountdownMs(timer.elapsedActiveMs)}`
-                              : `${formatCountdownMs(timer.remainingMs)} left`
-                            : 'Open'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    disabled={isMaint}
-                    onClick={() => handleSelectStationForBooking(st.id)}
-                    className={`w-full py-2.5 px-4 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
-                      isMaint
-                        ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
-                        : isAvail
-                        ? 'theme-accent-bg shadow-sm'
-                        : 'border border-slate-300 bg-white hover:border-[var(--theme-accent)] text-slate-800'
-                    }`}
-                  >
-                    {isMaint ? 'Under Maintenance' : `Reserve ${st.name}`}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+          <PublicStationsGrid
+            stations={stations}
+            onReserveStation={handleSelectStationForBooking}
+          />
         </div>
       </section>
 

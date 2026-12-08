@@ -8,7 +8,6 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import {
   ADMIN_OWNER_USERNAME,
   ALL_PERMISSIONS,
-  calculateEarlyCancelSettlement,
   CRASH_BUFFER_MINUTES,
   DEFAULT_ADMIN_SETTINGS,
   DEFAULT_GAMES,
@@ -187,6 +186,77 @@ function signSessionToken(payload: SessionPayload): string {
   const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
   return `${body}.${sig}`;
+}
+
+const SESSION_COOKIE_NAME = 'agz_session';
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30;
+
+function isHttpsRequest(req: Request): boolean {
+  const fwdProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || fwdProto.includes('https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${SESSION_MAX_AGE_SEC}`,
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function parseSessionCookie(req: Request): string {
+  const rawCookie = req.headers.cookie || '';
+  if (!rawCookie) return '';
+  for (const part of rawCookie.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name === SESSION_COOKIE_NAME) {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return part.slice(eqIdx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function verifyCookieMutationOrigin(req: Request): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with']) return true;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host;
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    return Boolean(expectedHost && originHost === expectedHost);
+  } catch {
+    return false;
+  }
 }
 
 function verifySessionToken(token: string): SessionPayload | null {
@@ -416,6 +486,10 @@ function loadDatabase(): PersistedDatabase {
   return dbCache;
 }
 
+let dbVersion = 1;
+let publicStateCache: { version: number; payload: string } | null = null;
+const adminStateCache = new Map<string, { version: number; payload: string }>();
+
 function writeAtomicJsonFile(filePath: string, serialized: string): void {
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   try {
@@ -433,8 +507,11 @@ function writeAtomicJsonFile(filePath: string, serialized: string): void {
 
 function saveDatabase(data: PersistedDatabase): void {
   dbCache = data;
+  dbVersion += 1;
+  publicStateCache = null;
+  adminStateCache.clear();
   try {
-    const serialized = JSON.stringify(data, null, 2);
+    const serialized = JSON.stringify(data);
     writeAtomicJsonFile(DATA_STORE_PATH, serialized);
     if (hasOperationalData(data)) {
       writeAtomicJsonFile(BACKUP_DATA_STORE_PATH, serialized);
@@ -499,7 +576,13 @@ function findOrCreateStaffProfile(
 
 function requireAdminSession(req: Request, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const cookieToken = !bearerToken ? parseSessionCookie(req) : '';
+  const token = bearerToken || cookieToken;
+  if (!bearerToken && cookieToken && !verifyCookieMutationOrigin(req)) {
+    res.status(403).json({ error: 'Forbidden: cross-origin state mutation blocked.' });
+    return;
+  }
   const session = token ? verifySessionToken(token) : null;
   if (!session) {
     res.status(401).json({ error: 'Unauthorized: valid staff session required.' });
@@ -634,6 +717,12 @@ export async function createApp(): Promise<Express> {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '10mb' }));
 
+  // Cache static image assets aggressively for snappy page loads
+  app.use('/src/assets', express.static(path.resolve(process.cwd(), 'src/assets'), {
+    maxAge: '365d',
+    immutable: true,
+  }));
+
   // Public health/status + admin credential setup check
   app.get('/api/admin/status', (_req, res) => {
     const envConfigured = hasEnvAdminConfigured();
@@ -645,20 +734,33 @@ export async function createApp(): Promise<Express> {
     });
   });
 
-  // Public customer website data feed
-  app.get('/api/public/state', (_req, res) => {
+  // Public customer website data feed (ETag + cached JSON for instant polling)
+  app.get('/api/public/state', (req, res) => {
     const data = loadDatabase();
     if (releaseExpiredStationsInMemory(data)) {
       saveDatabase(data);
     }
-    res.json({
-      publicSettings: data.publicSettings,
-      stations: [...data.stations].sort((a, b) => a.stationNumber - b.stationNumber),
-      games: data.games,
-      products: data.products,
-      availabilitySlots: data.availabilitySlots,
-      mediaGallery: data.mediaGallery,
-    });
+    const etag = `"pub-v${dbVersion}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'no-cache');
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+    if (!publicStateCache || publicStateCache.version !== dbVersion) {
+      publicStateCache = {
+        version: dbVersion,
+        payload: JSON.stringify({
+          publicSettings: data.publicSettings,
+          stations: [...data.stations].sort((a, b) => a.stationNumber - b.stationNumber),
+          games: data.games,
+          products: data.products,
+          availabilitySlots: data.availabilitySlots,
+          mediaGallery: data.mediaGallery,
+        }),
+      };
+    }
+    res.type('application/json').send(publicStateCache.payload);
   });
 
   // Public online pre-booking submission
@@ -809,10 +911,12 @@ export async function createApp(): Promise<Express> {
           username: envUser,
           role: 'SUPER_ADMIN',
           name: staff.name,
-          exp: Date.now() + 1000 * 60 * 60 * 12,
+          exp: Date.now() + SESSION_TTL_MS,
         };
+        const token = signSessionToken(sessionPayload);
+        setSessionCookie(req, res, token);
         res.json({
-          token: signSessionToken(sessionPayload),
+          token,
           username: sessionPayload.username,
           role: sessionPayload.role,
           name: sessionPayload.name,
@@ -862,10 +966,12 @@ export async function createApp(): Promise<Express> {
       username,
       role: 'SUPER_ADMIN',
       name: staff.name,
-      exp: Date.now() + 1000 * 60 * 60 * 12,
+      exp: Date.now() + SESSION_TTL_MS,
     };
+    const token = signSessionToken(sessionPayload);
+    setSessionCookie(req, res, token);
     res.json({
-      token: signSessionToken(sessionPayload),
+      token,
       username,
       role: sessionPayload.role,
       name: sessionPayload.name,
@@ -894,10 +1000,12 @@ export async function createApp(): Promise<Express> {
           username: envUser,
           role: 'SUPER_ADMIN',
           name: staff.name,
-          exp: Date.now() + 1000 * 60 * 60 * 12,
+          exp: Date.now() + SESSION_TTL_MS,
         };
+        const token = signSessionToken(sessionPayload);
+        setSessionCookie(req, res, token);
         res.json({
-          token: signSessionToken(sessionPayload),
+          token,
           username: sessionPayload.username,
           role: sessionPayload.role,
           name: sessionPayload.name,
@@ -922,10 +1030,12 @@ export async function createApp(): Promise<Express> {
         username: staff.username || record.username,
         role: staff.role,
         name: staff.name,
-        exp: Date.now() + 1000 * 60 * 60 * 12,
+        exp: Date.now() + SESSION_TTL_MS,
       };
+      const token = signSessionToken(sessionPayload);
+      setSessionCookie(req, res, token);
       res.json({
-        token: signSessionToken(sessionPayload),
+        token,
         username: sessionPayload.username,
         role: sessionPayload.role,
         name: sessionPayload.name,
@@ -954,10 +1064,12 @@ export async function createApp(): Promise<Express> {
           username,
           role: 'SUPER_ADMIN',
           name: staff.name,
-          exp: Date.now() + 1000 * 60 * 60 * 12,
+          exp: Date.now() + SESSION_TTL_MS,
         };
+        const token = signSessionToken(sessionPayload);
+        setSessionCookie(req, res, token);
         res.json({
-          token: signSessionToken(sessionPayload),
+          token,
           username: sessionPayload.username,
           role: sessionPayload.role,
           name: sessionPayload.name,
@@ -970,38 +1082,70 @@ export async function createApp(): Promise<Express> {
     res.status(401).json({ error: 'Incorrect username or password. Please verify and try again.' });
   });
 
-  app.get('/api/admin/session', requireAdminSession, (req, res) => {
-    const actor = getActorFromReq(req);
-    res.json({ staff: actor.profile || (req as AuthenticatedRequest).staffSession });
+  app.post('/api/admin/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
-  // Full Admin Operational State
+  app.get('/api/admin/session', requireAdminSession, (req, res) => {
+    const actor = getActorFromReq(req);
+    const currentSession = (req as AuthenticatedRequest).staffSession!;
+    const refreshedPayload: SessionPayload = {
+      username: actor.username,
+      role: actor.role,
+      name: actor.profile?.name || currentSession.name,
+      exp: Date.now() + SESSION_TTL_MS,
+    };
+    const token = signSessionToken(refreshedPayload);
+    setSessionCookie(req, res, token);
+    res.json({
+      token,
+      staff: actor.profile || refreshedPayload,
+    });
+  });
+
+  // Full Admin Operational State (ETag + versioned JSON cache)
   app.get('/api/admin/state', requireAdminSession, (req, res) => {
     const data = loadDatabase();
     if (releaseExpiredStationsInMemory(data)) {
       saveDatabase(data);
     }
     const actor = getActorFromReq(req);
-    const hasOps = hasOperationalData(data);
-    res.json({
-      isFreshEmptySeed: !hasOps,
-      publicSettings: data.publicSettings,
-      adminSettings: data.adminSettings,
-      stations: [...data.stations].sort((a, b) => a.stationNumber - b.stationNumber),
-      games: data.games,
-      products: data.products,
-      availabilitySlots: data.availabilitySlots,
-      mediaGallery: data.mediaGallery,
-      bookings: data.bookings,
-      customers: data.customers,
-      invoices: data.invoices,
-      inventoryTransactions: data.inventoryTransactions,
-      cashMovements: data.cashMovements,
-      businessDays: data.businessDays,
-      staffList: actor.role === 'SUPER_ADMIN' ? data.staffList : [],
-      activityLogs:
-        actor.role === 'SUPER_ADMIN' || actor.role === 'MANAGER' ? data.activityLogs : [],
-    });
+    const cacheKey = actor.role;
+    const etag = `"adm-${cacheKey}-v${dbVersion}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'no-cache');
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+    const cached = adminStateCache.get(cacheKey);
+    if (!cached || cached.version !== dbVersion) {
+      const hasOps = hasOperationalData(data);
+      adminStateCache.set(cacheKey, {
+        version: dbVersion,
+        payload: JSON.stringify({
+          isFreshEmptySeed: !hasOps,
+          publicSettings: data.publicSettings,
+          adminSettings: data.adminSettings,
+          stations: [...data.stations].sort((a, b) => a.stationNumber - b.stationNumber),
+          games: data.games,
+          products: data.products,
+          availabilitySlots: data.availabilitySlots,
+          mediaGallery: data.mediaGallery,
+          bookings: data.bookings,
+          customers: data.customers,
+          invoices: data.invoices,
+          inventoryTransactions: data.inventoryTransactions,
+          cashMovements: data.cashMovements,
+          businessDays: data.businessDays,
+          staffList: actor.role === 'SUPER_ADMIN' ? data.staffList : [],
+          activityLogs:
+            actor.role === 'SUPER_ADMIN' || actor.role === 'MANAGER' ? data.activityLogs : [],
+        }),
+      });
+    }
+    res.type('application/json').send(adminStateCache.get(cacheKey)!.payload);
   });
 
   // Auto-restore operational state (running stations, bookings, invoices, cash, shifts) when server boots empty after redeploy/restart
@@ -1549,8 +1693,15 @@ export async function createApp(): Promise<Express> {
     res.json({ ok: true, targetStationId: target.id });
   });
 
-  // Cancel active session early with pro-rata time charge & unused cash refund
-  app.post('/api/admin/stations/:id/cancel-refund', requireAdminSession, (req, res) => {
+  // Cancel & refund disabled: early departures pay full booked session charge
+  app.post('/api/admin/stations/:id/cancel-refund', requireAdminSession, (_req, res) => {
+    res.status(403).json({
+      error: 'Cancel & refund is disabled. Full session payment applies even if a player leaves early.',
+    });
+  });
+
+  // Finish session early & free station with ZERO refund (full payment kept)
+  app.post('/api/admin/stations/:id/complete-free', requireAdminSession, (req, res) => {
     const actor = getActorFromReq(req);
     if (!hasStaffPermission(actor.profile, actor.role, 'stations') && !hasStaffPermission(actor.profile, actor.role, 'pos')) {
       res.status(403).json({ error: 'Permission denied.' });
@@ -1569,73 +1720,23 @@ export async function createApp(): Promise<Express> {
     }
 
     const nowMs = Date.now();
-    const elapsedActiveMs = getElapsedActiveMs(station, nowMs);
     const booking = data.bookings.find((b) => b.id === station.currentBookingId);
-    const masterInvoice = booking
-      ? data.invoices.find((inv) => inv.bookingId === booking.id && inv.paymentStatus !== 'REFUNDED')
-      : undefined;
-
-    const paidGamingAmount = booking?.prepaidGamingAmount || masterInvoice?.gamingCharge || 0;
-    const settlement = calculateEarlyCancelSettlement({
-      elapsedActiveMs,
-      bookedDurationMinutes: station.bookedDurationMinutes,
-      isUnlimited: station.isUnlimited,
-      paidGamingAmount,
-      halfHourRate: data.publicSettings.halfHourRate,
-      hourlyRate: data.publicSettings.hourlyRate,
-    });
-
-    const hasCustomKept =
-      req.body?.customKeptGamingCharge !== undefined &&
-      req.body?.customKeptGamingCharge !== null &&
-      req.body?.customKeptGamingCharge !== '';
-    const keptGamingCharge = hasCustomKept
-      ? Math.min(
-          paidGamingAmount > 0 ? paidGamingAmount : settlement.usedGamingCharge,
-          Math.max(0, Math.round(Number(req.body.customKeptGamingCharge) || 0))
-        )
-      : settlement.usedGamingCharge;
-
-    const rawRefund = paidGamingAmount > 0 ? Math.max(0, paidGamingAmount - keptGamingCharge) : 0;
-    const maxInvoiceRefundable = masterInvoice
-      ? Math.max(0, masterInvoice.grandTotal - (masterInvoice.refundedAmount || 0))
-      : rawRefund;
-    const refundAmount = Math.min(rawRefund, maxInvoiceRefundable);
-    const reason = String(req.body?.reason || 'Early session cancel').trim().slice(0, 120);
-
-    if (masterInvoice && refundAmount > 0) {
-      const nextRefunded = (masterInvoice.refundedAmount || 0) + refundAmount;
-      masterInvoice.refundedAmount = nextRefunded;
-      if (nextRefunded >= masterInvoice.grandTotal) {
-        masterInvoice.paymentStatus = 'REFUNDED';
-      }
-      data.cashMovements.unshift({
-        id: generateId('mov'),
-        businessDate: getTodayDateStr(),
-        type: 'REFUND',
-        amount: refundAmount,
-        description: `Early cancel refund (${station.name}, played ${settlement.playedMinutes}m): ${reason}`,
-        referenceId: masterInvoice.id,
-        staffEmail: actor.username,
-        createdAt: nowMs,
-      });
-    }
-
-    if (booking?.customerId && refundAmount > 0) {
-      const cust = data.customers.find((c) => c.id === booking.customerId);
-      if (cust) {
-        cust.totalSpent = Math.max(0, (cust.totalSpent || 0) - refundAmount);
-        cust.updatedAt = nowMs;
-      }
-    }
+    const fullCharge =
+      booking?.prepaidGamingAmount && booking.prepaidGamingAmount > 0
+        ? booking.prepaidGamingAmount
+        : calculateBillableGamingCharge(
+            getElapsedActiveMs(station, nowMs),
+            station.bookedDurationMinutes,
+            station.isUnlimited,
+            data.publicSettings.halfHourRate,
+            data.publicSettings.hourlyRate,
+            data.adminSettings.billingRoundingPolicy
+          );
 
     if (booking) {
-      const hasKeptSales = keptGamingCharge > 0 || (masterInvoice?.foodCharge || 0) > 0;
-      booking.status = hasKeptSales ? 'COMPLETED' : 'CANCELLED';
+      booking.status = 'COMPLETED';
       booking.endedAtMs = nowMs;
-      booking.gamingCharge = keptGamingCharge;
-      booking.prepaidGamingAmount = keptGamingCharge;
-      booking.paymentStatus = 'PAID';
+      booking.gamingCharge = Math.max(booking.gamingCharge || 0, fullCharge);
       booking.alarmAcknowledged = true;
       booking.updatedAt = nowMs;
       data.availabilitySlots = data.availabilitySlots.filter(
@@ -1659,20 +1760,16 @@ export async function createApp(): Promise<Express> {
       data,
       actor.username,
       actor.role,
-      'CANCEL_STATION_REFUND',
+      'FINISH_EARLY_NO_REFUND',
       'station',
       station.id,
-      `Cancelled ${station.name} early after ${settlement.playedMinutes}m (${settlement.remainingMinutes}m left). Kept: ৳${keptGamingCharge}, Refunded: ৳${refundAmount}`
+      `Freed ${station.name} early (No Refund — Full ৳${fullCharge} retained)`
     );
     saveDatabase(data);
 
     res.json({
       ok: true,
-      keptGamingCharge,
-      refundAmount,
-      playedMinutes: settlement.playedMinutes,
-      remainingMinutes: settlement.remainingMinutes,
-      invoice: masterInvoice,
+      fullCharge,
     });
   });
 
@@ -2468,7 +2565,9 @@ export async function createApp(): Promise<Express> {
     }
     const nowMs = Date.now();
     const idx = data.businessDays.findIndex((d) => d.businessDate === snapshot.businessDate);
+    const existingDay = idx >= 0 ? data.businessDays[idx] : undefined;
     const closedRecord: BusinessDay = {
+      ...(existingDay || {}),
       id: snapshot.businessDate,
       businessDate: snapshot.businessDate,
       status: 'CLOSED',
@@ -2479,8 +2578,16 @@ export async function createApp(): Promise<Express> {
       actualClosingCash: snapshot.actualClosingCash,
       cashDifference: snapshot.cashDifference,
       closedByEmail: actor.username,
-      reportSnapshot: snapshot,
-      createdAt: idx >= 0 ? data.businessDays[idx].createdAt : nowMs,
+      reportSnapshot:
+        typeof existingDay?.manualDailyTotal === 'number'
+          ? {
+              ...snapshot,
+              calculatedNetSales: snapshot.calculatedNetSales ?? snapshot.netSales,
+              manualDailyTotal: existingDay.manualDailyTotal,
+              netSales: existingDay.manualDailyTotal,
+            }
+          : snapshot,
+      createdAt: existingDay?.createdAt || nowMs,
       updatedAt: nowMs,
     };
     if (idx >= 0) data.businessDays[idx] = closedRecord;
@@ -2497,6 +2604,102 @@ export async function createApp(): Promise<Express> {
     );
     saveDatabase(data);
     res.json({ ok: true });
+  });
+
+  // Edit / override daily revenue total for a date (also updates owner profit split)
+  app.post('/api/admin/business-days/edit-daily-total', requireAdminSession, (req, res) => {
+    const actor = getActorFromReq(req);
+    if (
+      actor.role !== 'SUPER_ADMIN' &&
+      !hasStaffPermission(actor.profile, actor.role, 'reports') &&
+      !hasStaffPermission(actor.profile, actor.role, 'owners')
+    ) {
+      res.status(403).json({ error: 'Permission denied to edit daily total.' });
+      return;
+    }
+    const data = loadDatabase();
+    const businessDate = String(req.body?.businessDate || getTodayDateStr()).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
+      res.status(400).json({ error: 'Valid YYYY-MM-DD business date is required.' });
+      return;
+    }
+
+    const resetToAuto = Boolean(req.body?.resetToAuto);
+    const note = String(req.body?.note || '').trim().slice(0, 140);
+    const nowMs = Date.now();
+    const idx = data.businessDays.findIndex((d) => d.businessDate === businessDate);
+
+    if (resetToAuto) {
+      if (idx >= 0) {
+        const existing = data.businessDays[idx];
+        delete existing.manualDailyTotal;
+        delete existing.manualAdjustmentNote;
+        existing.manualUpdatedAt = nowMs;
+        existing.manualUpdatedBy = actor.username;
+        existing.updatedAt = nowMs;
+        if (existing.reportSnapshot) {
+          if (typeof existing.reportSnapshot.calculatedNetSales === 'number') {
+            existing.reportSnapshot.netSales = existing.reportSnapshot.calculatedNetSales;
+          }
+          delete existing.reportSnapshot.manualDailyTotal;
+        }
+      }
+      appendActivityLog(
+        data,
+        actor.username,
+        actor.role,
+        'RESET_DAILY_TOTAL',
+        'business_day',
+        businessDate,
+        `Reset daily total for ${businessDate} back to automatic calculation`
+      );
+      saveDatabase(data);
+      res.json({ ok: true });
+      return;
+    }
+
+    const dailyTotal = Math.max(0, Math.round(Number(req.body?.dailyTotal) || 0));
+    if (idx >= 0) {
+      const existing = data.businessDays[idx];
+      existing.manualDailyTotal = dailyTotal;
+      existing.manualAdjustmentNote = note;
+      existing.manualUpdatedAt = nowMs;
+      existing.manualUpdatedBy = actor.username;
+      existing.updatedAt = nowMs;
+      if (existing.reportSnapshot) {
+        if (typeof existing.reportSnapshot.calculatedNetSales !== 'number') {
+          existing.reportSnapshot.calculatedNetSales = existing.reportSnapshot.netSales;
+        }
+        existing.reportSnapshot.manualDailyTotal = dailyTotal;
+        existing.reportSnapshot.netSales = dailyTotal;
+      }
+    } else {
+      data.businessDays.unshift({
+        id: businessDate,
+        businessDate,
+        status: 'OPEN',
+        openingTime: '10:00 AM',
+        openingCash: data.adminSettings.openingCashDefault || 0,
+        manualDailyTotal: dailyTotal,
+        manualAdjustmentNote: note,
+        manualUpdatedAt: nowMs,
+        manualUpdatedBy: actor.username,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      });
+    }
+
+    appendActivityLog(
+      data,
+      actor.username,
+      actor.role,
+      'EDIT_DAILY_TOTAL',
+      'business_day',
+      businessDate,
+      `Edited daily total for ${businessDate} to ৳${dailyTotal}${note ? ` (${note})` : ''}`
+    );
+    saveDatabase(data);
+    res.json({ ok: true, dailyTotal });
   });
 
   // Cash movements (Expense / Adjustment)

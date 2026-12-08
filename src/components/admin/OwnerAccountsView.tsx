@@ -1,0 +1,412 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Calendar, CheckCircle2, Edit3, RotateCcw, Users, Wallet } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { calculateOwnerShares } from '../../lib/defaults';
+import {
+  buildDailyReportSnapshot,
+  buildMonthlyOwnerSummary,
+  updateDailyTotalOverride,
+} from '../../lib/firestoreService';
+import { formatBDT, getTodayDateStr } from '../../lib/utils';
+
+export const OwnerAccountsView: React.FC = () => {
+  const {
+    businessDays,
+    bookings,
+    invoices,
+    cashMovements,
+    products,
+    stations,
+  } = useApp();
+
+  const today = getTodayDateStr();
+  const [selectedDate, setSelectedDate] = useState(today);
+  const [selectedMonth, setSelectedMonth] = useState(today.slice(0, 7));
+
+  const selectedDayRecord = useMemo(
+    () => businessDays.find((d) => d.businessDate === selectedDate),
+    [businessDays, selectedDate]
+  );
+
+  const selectedDayReport = useMemo(
+    () =>
+      buildDailyReportSnapshot({
+        businessDate: selectedDate,
+        businessDay: selectedDayRecord,
+        bookings,
+        invoices,
+        cashMovements,
+        products,
+        stations,
+        actualClosingCash: selectedDayRecord?.actualClosingCash || 0,
+      }),
+    [selectedDate, selectedDayRecord, bookings, invoices, cashMovements, products, stations]
+  );
+
+  const [dailyTotalInput, setDailyTotalInput] = useState<string>(String(selectedDayReport.netSales));
+  const [noteInput, setNoteInput] = useState<string>(selectedDayRecord?.manualAdjustmentNote || '');
+  const [busy, setBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    setDailyTotalInput(String(selectedDayReport.netSales));
+    setNoteInput(selectedDayRecord?.manualAdjustmentNote || '');
+  }, [selectedDate, selectedDayReport.netSales, selectedDayRecord?.manualAdjustmentNote]);
+
+  const monthlySummary = useMemo(
+    () =>
+      buildMonthlyOwnerSummary({
+        monthKey: selectedMonth,
+        businessDays,
+        bookings,
+        invoices,
+        cashMovements,
+        products,
+        stations,
+      }),
+    [selectedMonth, businessDays, bookings, invoices, cashMovements, products, stations]
+  );
+
+  const dailyShares = useMemo(
+    () => calculateOwnerShares(selectedDayReport.netSales),
+    [selectedDayReport.netSales]
+  );
+
+  const monthlyShares = useMemo(
+    () => calculateOwnerShares(monthlySummary.monthlyTotalNet),
+    [monthlySummary.monthlyTotalNet]
+  );
+
+  const handleSaveDailyTotal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatusMsg('');
+    setErrorMsg('');
+    const amount = Math.max(0, Math.round(Number(dailyTotalInput) || 0));
+    setBusy(true);
+    try {
+      await updateDailyTotalOverride({
+        businessDate: selectedDate,
+        dailyTotal: amount,
+        note: noteInput.trim(),
+      });
+      setStatusMsg(
+        `Saved daily total ${formatBDT(amount)} for ${selectedDate}. Owner 40/30/30 shares updated.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update daily total.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetDailyTotal = async () => {
+    setStatusMsg('');
+    setErrorMsg('');
+    setBusy(true);
+    try {
+      await updateDailyTotalOverride({
+        businessDate: selectedDate,
+        resetToAuto: true,
+      });
+      setStatusMsg(`Reset ${selectedDate} back to auto-calculated POS total.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset daily total.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const autoTotal = selectedDayReport.calculatedNetSales ?? selectedDayReport.netSales;
+  const isManualOverride = typeof selectedDayRecord?.manualDailyTotal === 'number';
+
+  return (
+    <div className="space-y-6">
+      {/* Header + Date/Month Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display font-bold text-2xl text-slate-900">
+            Owner Accounts &amp; Profit Division (40% / 30% / 30%)
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Track daily &amp; monthly revenue across all 3 owner profiles and edit any day&apos;s final total.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+            <Calendar className="w-3.5 h-3.5 text-slate-500" />
+            Daily Date:
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => {
+                setSelectedDate(e.target.value);
+                if (e.target.value.length >= 7) {
+                  setSelectedMonth(e.target.value.slice(0, 7));
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+            Month:
+            <input
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
+            />
+          </label>
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-2.5 text-xs font-medium text-emerald-800 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{statusMsg}</span>
+        </div>
+      )}
+      {errorMsg && (
+        <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-2.5 text-xs font-medium text-red-700">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* 3 Owner Profile Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {dailyShares.map((dShare, idx) => {
+          const mShare = monthlyShares[idx];
+          const isLead = dShare.owner.sharePercent === 40;
+          return (
+            <div
+              key={dShare.owner.id}
+              className={`theme-surface border rounded-xl p-5 shadow-sm space-y-4 ${
+                isLead ? 'border-blue-300 ring-1 ring-blue-100' : 'theme-border'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 theme-accent-text shrink-0" />
+                    <h2 className="font-display font-bold text-lg text-slate-900">
+                      {dShare.owner.name}
+                    </h2>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">{dShare.owner.roleLabel}</div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-md text-xs font-mono font-bold ${
+                    isLead
+                      ? 'theme-accent-bg'
+                      : 'bg-slate-100 text-slate-800 border border-slate-200'
+                  }`}
+                >
+                  {dShare.owner.sharePercent}% Share
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t theme-border tabular-nums">
+                <div className="theme-surface-alt border theme-border rounded-lg p-3">
+                  <div className="text-[11px] text-slate-500 font-medium">
+                    Daily ({selectedDate})
+                  </div>
+                  <div className="font-mono text-xl font-extrabold text-slate-900 mt-1">
+                    {formatBDT(dShare.amount)}
+                  </div>
+                </div>
+                <div className="theme-surface-alt border theme-border rounded-lg p-3">
+                  <div className="text-[11px] text-slate-500 font-medium">
+                    Monthly ({selectedMonth})
+                  </div>
+                  <div className="font-mono text-xl font-extrabold theme-accent-text mt-1">
+                    {formatBDT(mShare?.amount || 0)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Edit Daily Total Card */}
+      <form
+        onSubmit={handleSaveDailyTotal}
+        className="theme-surface border theme-border rounded-xl p-5 shadow-sm space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b theme-border pb-3">
+          <div className="flex items-center gap-2">
+            <Edit3 className="w-4 h-4 theme-accent-text" />
+            <div>
+              <h3 className="font-display font-bold text-base text-slate-900">
+                Edit Daily Total ({selectedDate})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Auto-calculated POS Net Total: <strong className="font-mono">{formatBDT(autoTotal)}</strong>
+                {isManualOverride ? (
+                  <span className="ml-2 text-amber-700 font-semibold">
+                    (Manually Edited &rarr; {formatBDT(selectedDayReport.netSales)})
+                  </span>
+                ) : (
+                  <span className="ml-2 text-emerald-700 font-semibold">(Auto Active)</span>
+                )}
+              </p>
+            </div>
+          </div>
+
+          {isManualOverride && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleResetDailyTotal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset to Auto ({formatBDT(autoTotal)})
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+          <div className="md:col-span-4">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Final Daily Net Total (৳)
+            </label>
+            <input
+              type="number"
+              min={0}
+              required
+              value={dailyTotalInput}
+              onChange={(e) => setDailyTotalInput(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-600"
+            />
+          </div>
+
+          <div className="md:col-span-5">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Adjustment Reason / Note (Optional)
+            </label>
+            <input
+              type="text"
+              value={noteInput}
+              onChange={(e) => setNoteInput(e.target.value)}
+              placeholder="e.g. Verified cash box count or adjustment note"
+              className="w-full px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-2.5 px-4 rounded-lg theme-accent-bg text-xs font-bold shadow-sm disabled:opacity-50"
+            >
+              {busy ? 'Saving...' : 'Save Daily Total'}
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Monthly Overview & Day-by-Day Table */}
+      <div className="theme-surface border theme-border rounded-xl overflow-hidden shadow-sm">
+        <div className="px-5 py-4 border-b theme-border flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <Wallet className="w-4 h-4 theme-accent-text" />
+            <span className="font-display font-bold text-base text-slate-900">
+              Monthly Ledger Breakdown ({selectedMonth})
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+            <span>
+              Auto Total:{' '}
+              <strong className="font-mono text-slate-700">
+                {formatBDT(monthlySummary.monthlyCalculatedTotal)}
+              </strong>
+            </span>
+            <span>
+              Final Monthly Net:{' '}
+              <strong className="font-mono text-sm theme-accent-text">
+                {formatBDT(monthlySummary.monthlyTotalNet)}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs tabular-nums">
+            <thead className="theme-surface-alt border-b theme-border text-slate-600">
+              <tr>
+                <th className="py-2.5 px-4">Date</th>
+                <th className="py-2.5 px-4 text-right">Auto Total</th>
+                <th className="py-2.5 px-4 text-right">Final Daily Total</th>
+                <th className="py-2.5 px-4 text-right">MD Abdul Wazed (40%)</th>
+                <th className="py-2.5 px-4 text-right">Rifat Primex (30%)</th>
+                <th className="py-2.5 px-4 text-right">Sojib primex (30%)</th>
+                <th className="py-2.5 px-4">Note / Status</th>
+                <th className="py-2.5 px-4 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {monthlySummary.dailyRows.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-slate-500">
+                    No sales or business day records found for {selectedMonth}. Use the Daily Date editor above to enter a day manually.
+                  </td>
+                </tr>
+              ) : (
+                monthlySummary.dailyRows.map((row) => {
+                  const rowShares = calculateOwnerShares(row.finalNetSales);
+                  const isCurrent = row.businessDate === selectedDate;
+                  return (
+                    <tr
+                      key={row.businessDate}
+                      className={isCurrent ? 'bg-blue-50/60' : 'hover:bg-slate-50'}
+                    >
+                      <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">
+                        {row.businessDate}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-slate-600">
+                        {formatBDT(row.calculatedNetSales)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                        {formatBDT(row.finalNetSales)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono font-semibold text-blue-700">
+                        {formatBDT(rowShares[0]?.amount || 0)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-slate-800">
+                        {formatBDT(rowShares[1]?.amount || 0)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-slate-800">
+                        {formatBDT(rowShares[2]?.amount || 0)}
+                      </td>
+                      <td className="py-2.5 px-4">
+                        {row.isManuallyEdited ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                            Edited{row.adjustmentNote ? `: ${row.adjustmentNote}` : ''}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Auto</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDate(row.businessDate)}
+                          className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold"
+                        >
+                          Edit
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -15,19 +15,33 @@ import {
   YAxis,
 } from 'recharts';
 import { useApp } from '../../context/AppContext';
+import { calculateOwnerShares } from '../../lib/defaults';
+import { buildDailyReportSnapshot, buildMonthlyOwnerSummary } from '../../lib/firestoreService';
 import { formatBDT, getTodayDateStr } from '../../lib/utils';
 
 export const DashboardOverview: React.FC<{ onNavigate: (tab: string) => void }> = ({
   onNavigate,
 }) => {
-  const { invoices, bookings, stations, cashMovements, products } = useApp();
+  const { invoices, bookings, stations, cashMovements, businessDays, products } = useApp();
   const today = getTodayDateStr();
+  const monthKey = today.slice(0, 7);
 
   const kpis = useMemo(() => {
+    const todayBDay = businessDays.find((d) => d.businessDate === today);
+    const todaySnap = buildDailyReportSnapshot({
+      businessDate: today,
+      businessDay: todayBDay,
+      bookings,
+      invoices,
+      cashMovements,
+      products,
+      stations,
+      actualClosingCash: todayBDay?.actualClosingCash || 0,
+    });
     const todayInvoices = invoices.filter((i) => i.businessDate === today);
     const gamingRev = todayInvoices.reduce((s, i) => s + (i.gamingCharge || 0), 0);
     const foodRev = todayInvoices.reduce((s, i) => s + (i.foodCharge || 0), 0);
-    const totalSales = todayInvoices.reduce((s, i) => s + (i.grandTotal || 0), 0);
+    const totalSales = todaySnap.netSales;
     const todayExpenses = cashMovements
       .filter((m) => m.businessDate === today && m.type === 'EXPENSE')
       .reduce((s, m) => s + m.amount, 0);
@@ -49,7 +63,24 @@ export const DashboardOverview: React.FC<{ onNavigate: (tab: string) => void }> 
       pendingBookings,
       todayExpenses,
     };
-  }, [invoices, bookings, stations, cashMovements, today]);
+  }, [invoices, bookings, stations, cashMovements, businessDays, products, today]);
+
+  const ownerSummary = useMemo(() => {
+    const monthly = buildMonthlyOwnerSummary({
+      monthKey,
+      businessDays,
+      bookings,
+      invoices,
+      cashMovements,
+      products,
+      stations,
+    });
+    return {
+      dailyShares: calculateOwnerShares(kpis.totalSales),
+      monthlyShares: calculateOwnerShares(monthly.monthlyTotalNet),
+      monthlyTotalNet: monthly.monthlyTotalNet,
+    };
+  }, [monthKey, businessDays, bookings, invoices, cashMovements, products, stations, kpis.totalSales]);
 
   const weeklyChartData = useMemo(() => {
     const days: { date: string; label: string; gaming: number; food: number; total: number }[] = [];
@@ -185,6 +216,53 @@ export const DashboardOverview: React.FC<{ onNavigate: (tab: string) => void }> 
             </div>
           </button>
         ))}
+      </div>
+
+      {/* 3-Owner Profit Split Summary (Today & This Month) */}
+      <div className="theme-surface border theme-border rounded-xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wider theme-accent-text">
+              3-Owner Account Profit Division (40% / 30% / 30%)
+            </div>
+            <div className="text-xs text-slate-500">
+              Today: <strong className="font-mono text-slate-800">{formatBDT(kpis.totalSales)}</strong> · Month ({monthKey}):{' '}
+              <strong className="font-mono text-slate-800">{formatBDT(ownerSummary.monthlyTotalNet)}</strong>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('owners')}
+            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800"
+          >
+            Manage Owners &amp; Edit Daily Total
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 tabular-nums">
+          {ownerSummary.dailyShares.map((dShare, idx) => {
+            const mShare = ownerSummary.monthlyShares[idx];
+            return (
+              <div
+                key={dShare.owner.id}
+                className="theme-surface-alt border theme-border rounded-lg p-3 flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-bold text-sm text-slate-900">{dShare.owner.name}</div>
+                  <div className="text-[11px] text-slate-500">{dShare.owner.sharePercent}% Share</div>
+                </div>
+                <div className="text-right font-mono">
+                  <div className="text-xs text-slate-600">
+                    Day: <strong className="text-slate-900">{formatBDT(dShare.amount)}</strong>
+                  </div>
+                  <div className="text-xs font-bold theme-accent-text">
+                    Month: {formatBDT(mShare?.amount || 0)}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

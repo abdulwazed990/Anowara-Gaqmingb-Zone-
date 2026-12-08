@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
-import { Download, Lock, Plus, Printer, Unlock } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Download, Edit3, Lock, Plus, Printer, RotateCcw, Unlock } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { calculateOwnerShares } from '../../lib/defaults';
 import {
   addCashMovementRecord,
   buildDailyReportSnapshot,
   closeBusinessDay,
   openBusinessDay,
+  updateDailyTotalOverride,
 } from '../../lib/firestoreService';
 import {
   downloadDailyReportPDF,
@@ -38,6 +40,10 @@ export const ReportsAndCash: React.FC<{ mode: 'REPORTS' | 'CASH' }> = ({ mode })
   const [movAmount, setMovAmount] = useState('');
   const [movDesc, setMovDesc] = useState('');
   const [message, setMessage] = useState('');
+  const [editTotalOpen, setEditTotalOpen] = useState(false);
+  const [editTotalInput, setEditTotalInput] = useState('');
+  const [editTotalNote, setEditTotalNote] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
 
   const currentDayRecord = useMemo(
     () => businessDays.find((d) => d.businessDate === selectedDate),
@@ -45,10 +51,7 @@ export const ReportsAndCash: React.FC<{ mode: 'REPORTS' | 'CASH' }> = ({ mode })
   );
 
   const report = useMemo(() => {
-    if (currentDayRecord?.status === 'CLOSED' && currentDayRecord.reportSnapshot) {
-      return currentDayRecord.reportSnapshot;
-    }
-    return buildDailyReportSnapshot({
+    const liveSnap = buildDailyReportSnapshot({
       businessDate: selectedDate,
       businessDay: currentDayRecord,
       bookings,
@@ -58,6 +61,17 @@ export const ReportsAndCash: React.FC<{ mode: 'REPORTS' | 'CASH' }> = ({ mode })
       stations,
       actualClosingCash: Number(actualClosingCash) || 0,
     });
+    if (currentDayRecord?.status === 'CLOSED' && currentDayRecord.reportSnapshot) {
+      const snap = { ...currentDayRecord.reportSnapshot };
+      if (typeof currentDayRecord.manualDailyTotal === 'number') {
+        snap.calculatedNetSales =
+          snap.calculatedNetSales ?? liveSnap.calculatedNetSales ?? snap.netSales;
+        snap.manualDailyTotal = Math.max(0, Math.round(currentDayRecord.manualDailyTotal));
+        snap.netSales = snap.manualDailyTotal;
+      }
+      return snap;
+    }
+    return liveSnap;
   }, [
     selectedDate,
     currentDayRecord,
@@ -69,10 +83,51 @@ export const ReportsAndCash: React.FC<{ mode: 'REPORTS' | 'CASH' }> = ({ mode })
     actualClosingCash,
   ]);
 
+  useEffect(() => {
+    setEditTotalInput(String(report.netSales));
+    setEditTotalNote(currentDayRecord?.manualAdjustmentNote || '');
+  }, [selectedDate, report.netSales, currentDayRecord?.manualAdjustmentNote]);
+
+  const dailyOwnerShares = useMemo(
+    () => calculateOwnerShares(report.netSales),
+    [report.netSales]
+  );
+
   const dayMovements = useMemo(
     () => cashMovements.filter((m) => m.businessDate === selectedDate),
     [cashMovements, selectedDate]
   );
+
+  const handleSaveEditedDailyTotal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEditBusy(true);
+    try {
+      const amt = Math.max(0, Math.round(Number(editTotalInput) || 0));
+      await updateDailyTotalOverride({
+        businessDate: selectedDate,
+        dailyTotal: amt,
+        note: editTotalNote.trim(),
+      });
+      setEditTotalOpen(false);
+      setMessage(`Updated daily net total for ${selectedDate} to ${formatBDT(amt)}.`);
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const handleResetEditedDailyTotal = async () => {
+    setEditBusy(true);
+    try {
+      await updateDailyTotalOverride({
+        businessDate: selectedDate,
+        resetToAuto: true,
+      });
+      setEditTotalOpen(false);
+      setMessage(`Reset ${selectedDate} daily total back to auto-calculated value.`);
+    } finally {
+      setEditBusy(false);
+    }
+  };
 
   const handleOpenDay = async () => {
     if (!staffProfile) return;
@@ -351,10 +406,25 @@ export const ReportsAndCash: React.FC<{ mode: 'REPORTS' | 'CASH' }> = ({ mode })
               </div>
             </div>
             <div>
-              <div className="text-slate-500">Net Sales</div>
+              <div className="text-slate-500 flex items-center justify-between gap-2">
+                <span>Net Sales</span>
+                <button
+                  type="button"
+                  onClick={() => setEditTotalOpen((prev) => !prev)}
+                  className="no-print inline-flex items-center gap-1 text-[11px] font-semibold theme-accent-text hover:underline"
+                >
+                  <Edit3 className="w-3 h-3" />
+                  Edit
+                </button>
+              </div>
               <div className="font-mono font-bold theme-accent-text print:text-black mt-0.5">
                 {formatBDT(report.netSales)}
               </div>
+              {typeof currentDayRecord?.manualDailyTotal === 'number' && (
+                <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
+                  Edited (Auto: {formatBDT(report.calculatedNetSales ?? report.netSales)})
+                </div>
+              )}
             </div>
             <div>
               <div className="text-slate-500">Mobile Payments</div>
@@ -367,6 +437,84 @@ export const ReportsAndCash: React.FC<{ mode: 'REPORTS' | 'CASH' }> = ({ mode })
               <div className="font-mono font-bold text-slate-900 mt-0.5">
                 {formatBDT(report.outstandingDues)} / {formatBDT(report.changeReturned)}
               </div>
+            </div>
+          </div>
+
+          {editTotalOpen && (
+            <form
+              onSubmit={handleSaveEditedDailyTotal}
+              className="no-print rounded-lg border border-blue-200 bg-blue-50/60 p-3.5 grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs"
+            >
+              <div className="md:col-span-4">
+                <label className="block font-bold text-slate-700 mb-1">
+                  Edited Daily Total (৳) — Auto: {formatBDT(report.calculatedNetSales ?? report.netSales)}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={editTotalInput}
+                  onChange={(e) => setEditTotalInput(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded bg-white border border-slate-300 font-mono font-bold text-slate-900"
+                />
+              </div>
+              <div className="md:col-span-5">
+                <label className="block font-bold text-slate-700 mb-1">Note (Optional)</label>
+                <input
+                  type="text"
+                  value={editTotalNote}
+                  onChange={(e) => setEditTotalNote(e.target.value)}
+                  placeholder="Reason for daily total adjustment"
+                  className="w-full px-3 py-1.5 rounded bg-white border border-slate-300 text-slate-900"
+                />
+              </div>
+              <div className="md:col-span-3 flex items-center gap-1.5">
+                <button
+                  type="submit"
+                  disabled={editBusy}
+                  className="flex-1 py-1.5 px-3 rounded theme-accent-bg font-bold disabled:opacity-50"
+                >
+                  Save Total
+                </button>
+                {typeof currentDayRecord?.manualDailyTotal === 'number' && (
+                  <button
+                    type="button"
+                    disabled={editBusy}
+                    onClick={handleResetEditedDailyTotal}
+                    title="Reset to Auto"
+                    className="p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+
+          <div className="theme-surface-alt print:bg-slate-50 border theme-border print:border-slate-300 rounded-lg p-4 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-bold theme-accent-text print:text-black uppercase tracking-wider">
+                3-Owner Profit Split ({selectedDate}) — 40% / 30% / 30%
+              </span>
+              <span className="font-mono font-bold text-slate-700">
+                Total: {formatBDT(report.netSales)}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {dailyOwnerShares.map((s) => (
+                <div
+                  key={s.owner.id}
+                  className="bg-white print:bg-white border theme-border rounded-lg px-3 py-2.5 flex items-center justify-between"
+                >
+                  <div>
+                    <div className="font-bold text-slate-900">{s.owner.name}</div>
+                    <div className="text-[11px] text-slate-500">{s.owner.sharePercent}% Share</div>
+                  </div>
+                  <div className="font-mono font-extrabold text-sm theme-accent-text print:text-black">
+                    {formatBDT(s.amount)}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 
