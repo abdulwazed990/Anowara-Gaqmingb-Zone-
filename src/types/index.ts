@@ -53,6 +53,7 @@ export type PermissionKey =
   | 'products'
   | 'inventory'
   | 'customers'
+  | 'members'
   | 'invoices'
   | 'reports'
   | 'owners'
@@ -167,6 +168,8 @@ export interface Booking {
   tokenNumber: string;
   source: BookingSource;
   customerId?: string;
+  memberUid?: string;
+  paidByMembership?: boolean;
   customerName: string;
   customerPhone: string;
   stationId: string;
@@ -358,5 +361,75 @@ export interface ActivityLog {
   targetType: string;
   targetId: string;
   details: string;
+  createdAt?: unknown;
+}
+
+export interface Member {
+  id: string; // same as auth uid
+  uid: string;
+  email: string;
+  memberCode: string;
+  name: string;
+  phone: string;
+  photoUrl?: string;
+  remainingMinutes: number;
+  totalPurchasedMinutes: number;
+  totalUsedMinutes: number;
+  lastRedeemedPinId?: string;
+  profileCompleted: boolean;
+  isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MemberPin {
+  id: string; // same as code
+  code: string;
+  minutesValue: number;
+  status: 'ACTIVE' | 'REDEEMED' | 'CANCELLED';
+  assignedPhone?: string;
+  note?: string;
+  redeemedByUid?: string;
+  redeemedByName?: string;
+  redeemedByEmail?: string;
+  createdByEmail: string;
+  createdAt?: unknown;
+  redeemedAt?: unknown;
+}
+
+export interface MemberPlayRequest {
+  id: string;
+  memberUid: string;
+  memberEmail: string;
+  memberName: string;
+  memberPhone: string;
+  memberPhotoUrl?: string;
+  requestedMinutes: number;
+  approvedMinutes?: number;
+  gameId: string;
+  gameName: string;
+  preferredStationId?: string;
+  assignedStationId?: string;
+  assignedStationNumber?: number;
+  bookingId?: string;
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
+  note?: string;
+  handledByEmail?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MemberHourTx {
+  id: string;
+  memberUid: string;
+  memberName: string;
+  memberPhone: string;
+  type: 'PIN_REDEEM' | 'ADMIN_TOPUP' | 'SESSION_DEDUCT' | 'REFUND_ADJUST';
+  minutesDelta: number;
+  previousMinutes: number;
+  newMinutes: number;
+  referenceId?: string;
+  note: string;
+  actorEmail: string;
   createdAt?: unknown;
 }

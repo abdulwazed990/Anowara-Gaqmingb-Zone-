@@ -7,8 +7,10 @@ import {
   Banknote,
   CalendarCheck,
   CalendarX,
+  Check,
   CheckCircle2,
   Gamepad2,
+  KeyRound,
   Lock,
   Minus,
   Pause,
@@ -16,19 +18,27 @@ import {
   Play,
   Plus,
   Printer,
+  ShieldCheck,
   ShoppingBag,
   Square,
   Trash2,
   Unlock,
   User,
+  X,
 } from 'lucide-react';
 import { useApp, useNowMs } from '../../context/AppContext';
 import {
+  adminAcceptMemberPlayRequest,
+  adminAdjustMemberHours,
+  adminCreateMemberPin,
+  adminRejectMemberPlayRequest,
+  adminStartMemberWalkInSession,
   buildDailyReportSnapshot,
   closeBusinessDay,
   completeAndFreeStationNoRefund,
   extendStationSession,
   moveActiveStation,
+  normalizePhoneForMatch,
   openBusinessDay,
   pauseStationSession,
   processPosCheckout,
@@ -46,6 +56,7 @@ import {
   formatDurationText,
   getStationTimerState,
   getTodayDateStr,
+  isSafeImageUrl,
 } from '../../lib/utils';
 import { CRASH_BUFFER_MINUTES } from '../../lib/defaults';
 import type {
@@ -53,6 +64,7 @@ import type {
   DailyReportSnapshot,
   Game,
   Invoice,
+  MemberPlayRequest,
   PosCheckoutMeta,
   Product,
 } from '../../types';
@@ -86,6 +98,8 @@ export const PosTerminal: React.FC = () => {
     publicSettings,
     adminSettings,
     staffProfile,
+    membersList,
+    allMemberPlayRequests,
   } = useApp();
   const nowMs = useNowMs();
 
@@ -125,6 +139,12 @@ export const PosTerminal: React.FC = () => {
   const [posError, setPosError] = useState('');
   const [showMoveStationPicker, setShowMoveStationPicker] = useState(false);
   const [confirmFinishEarly, setConfirmFinishEarly] = useState(false);
+  const [requestSelections, setRequestSelections] = useState<
+    Record<string, { stationId: string; gameId: string; minutes: number }>
+  >({});
+  const [showInlinePinForm, setShowInlinePinForm] = useState(false);
+  const [inlinePinHours, setInlinePinHours] = useState(2);
+  const [generatedInlinePin, setGeneratedInlinePin] = useState('');
 
   // Direct auto-print payload (renders off-screen .print-root & prints with NO preview popup)
   const [autoPrintPayload, setAutoPrintPayload] = useState<AutoPrintPayload | null>(null);
@@ -295,20 +315,24 @@ export const PosTerminal: React.FC = () => {
     );
   }, [stationIsOccupied, activeBooking, invoices]);
 
+  const isMemberHourSession = Boolean(stationIsOccupied && activeBooking?.paidByMembership);
   const alreadyPaidGamingAmount = stationIsOccupied
     ? activeBooking?.prepaidGamingAmount || 0
     : 0;
   const remainingGamingDue = stationIsOccupied
-    ? Math.max(0, currentStationBill - alreadyPaidGamingAmount)
+    ? isMemberHourSession
+      ? 0
+      : Math.max(0, currentStationBill - alreadyPaidGamingAmount)
     : 0;
   const isGameAlreadyPaidFirst = Boolean(
-    stationIsOccupied && alreadyPaidGamingAmount > 0 && remainingGamingDue === 0
+    stationIsOccupied &&
+      (isMemberHourSession || (alreadyPaidGamingAmount > 0 && remainingGamingDue === 0))
   );
   const shouldKeepActiveStationRunning = Boolean(
     stationIsOccupied &&
       includeActiveStationBill &&
       selectedStation?.status !== 'COMPLETED' &&
-      (alreadyPaidGamingAmount > 0 || cart.length > 0) &&
+      (isMemberHourSession || alreadyPaidGamingAmount > 0 || cart.length > 0) &&
       keepStationRunningOnFoodCheckout
   );
 
@@ -348,18 +372,198 @@ export const PosTerminal: React.FC = () => {
     ? activeBooking?.customerPhone || 'Walk-in'
     : customerPhone.trim() || 'Walk-in';
 
-  const freeTargetStations = useMemo(
+  const allFreeStations = useMemo(
     () =>
       stations.filter((st) => {
-        if (!selectedStation || st.id === selectedStation.id) return false;
         if (st.status === 'AVAILABLE') return true;
         if (st.status === 'RUNNING' && !st.isUnlimited) {
           return getStationTimerState(st, nowMs).isTimeCompleted;
         }
         return false;
       }),
-    [stations, selectedStation, nowMs]
+    [stations, nowMs]
   );
+
+  const freeTargetStations = useMemo(
+    () =>
+      allFreeStations.filter((st) => !selectedStation || st.id !== selectedStation.id),
+    [allFreeStations, selectedStation]
+  );
+
+  const pendingMemberRequests = useMemo(
+    () => allMemberPlayRequests.filter((r) => r.status === 'PENDING'),
+    [allMemberPlayRequests]
+  );
+
+  const matchedMember = useMemo(() => {
+    if (isCustomerLockedToFullStation) return undefined;
+    const norm = normalizePhoneForMatch(customerPhone);
+    if (norm.length < 6) return undefined;
+    return (
+      membersList.find((m) => normalizePhoneForMatch(m.phone) === norm) ||
+      membersList.find((m) => normalizePhoneForMatch(m.phone).endsWith(norm))
+    );
+  }, [customerPhone, membersList, isCustomerLockedToFullStation]);
+
+  const getRequestSelection = (req: MemberPlayRequest) => {
+    const existing = requestSelections[req.id];
+    const preferredValid =
+      req.preferredStationId && allFreeStations.some((s) => s.id === req.preferredStationId)
+        ? req.preferredStationId
+        : '';
+    const defaultStationId = preferredValid || allFreeStations[0]?.id || '';
+    const defaultGameId =
+      req.gameId && availableGames.some((g) => g.id === req.gameId)
+        ? req.gameId
+        : availableGames[0]?.id || '';
+    const stationId =
+      existing?.stationId && allFreeStations.some((s) => s.id === existing.stationId)
+        ? existing.stationId
+        : defaultStationId;
+    const gameId = existing?.gameId || defaultGameId;
+    const minutes = existing?.minutes || req.requestedMinutes || 60;
+    return { stationId, gameId, minutes };
+  };
+
+  const updateRequestSelection = (
+    req: MemberPlayRequest,
+    patch: Partial<{ stationId: string; gameId: string; minutes: number }>
+  ) => {
+    const cur = getRequestSelection(req);
+    setRequestSelections((prev) => ({
+      ...prev,
+      [req.id]: { ...cur, ...patch },
+    }));
+  };
+
+  const handleAcceptMemberRequest = async (req: MemberPlayRequest) => {
+    const sel = getRequestSelection(req);
+    if (!sel.stationId) {
+      setPosError('No FREE station available. Free a station first.');
+      return;
+    }
+    if (!sel.gameId) {
+      setPosError('Please select a game first.');
+      return;
+    }
+    setPosError('');
+    setPosMessage('');
+    setBusy(true);
+    try {
+      const { booking, newRemainingMinutes } = await adminAcceptMemberPlayRequest({
+        requestId: req.id,
+        stationId: sel.stationId,
+        gameId: sel.gameId,
+        approvedMinutes: sel.minutes,
+      });
+      setSelectedStationId(sel.stationId);
+      setPosMessage(
+        `Accepted ${req.memberName} on Stn 0${booking.stationNumber} (${formatDurationText(
+          booking.durationMinutes,
+          false
+        )} cut · ${formatDurationText(newRemainingMinutes, false)} remaining).`
+      );
+      setAutoPrintPayload({ kind: 'TOKEN', booking });
+    } catch (err) {
+      setPosError(err instanceof Error ? err.message : 'Could not accept play request.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRejectMemberRequest = async (req: MemberPlayRequest) => {
+    setPosError('');
+    setPosMessage('');
+    setBusy(true);
+    try {
+      await adminRejectMemberPlayRequest(req.id, 'Counter declined or stations full');
+      setPosMessage(`Declined play request from ${req.memberName}.`);
+    } catch (err) {
+      setPosError(err instanceof Error ? err.message : 'Could not decline play request.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartWalkInMemberHours = async () => {
+    if (!matchedMember || !selectedStation || !stationIsFree || !selectedGameObj) return;
+    setPosError('');
+    setPosMessage('');
+    setBusy(true);
+    try {
+      const { booking, newRemainingMinutes } = await adminStartMemberWalkInSession({
+        memberId: matchedMember.id,
+        stationId: selectedStation.id,
+        gameId: selectedGameObj.id,
+        durationMinutes,
+      });
+      setCustomerName('');
+      setCustomerPhone('');
+      setGeneratedInlinePin('');
+      setShowInlinePinForm(false);
+      setPosMessage(
+        `${selectedStation.name} started for Member ${matchedMember.name} (${formatDurationText(
+          durationMinutes,
+          false
+        )} cut · ${formatDurationText(newRemainingMinutes, false)} left).`
+      );
+      setAutoPrintPayload({ kind: 'TOKEN', booking });
+    } catch (err) {
+      setPosError(err instanceof Error ? err.message : 'Could not start member hour session.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickMemberTopUp = async (hoursToAdd: number) => {
+    if (!matchedMember) return;
+    const addMins = hoursToAdd * 60;
+    const cashCharge = Math.round(hoursToAdd * (publicSettings.hourlyRate || 100));
+    setPosError('');
+    setPosMessage('');
+    setBusy(true);
+    try {
+      const res = await adminAdjustMemberHours({
+        memberId: matchedMember.id,
+        minutesDelta: addMins,
+        amountPaid: cashCharge,
+        paymentMethod: 'CASH',
+        note: `POS Quick Top-up (+${hoursToAdd}h, ৳${cashCharge})`,
+      });
+      setPosMessage(
+        `Added +${hoursToAdd}h to ${matchedMember.name} (${formatBDT(
+          cashCharge
+        )} recorded). New Balance: ${formatDurationText(res.newRemainingMinutes, false)}.`
+      );
+    } catch (err) {
+      setPosError(err instanceof Error ? err.message : 'Could not add member hours.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGenerateInlineMemberPin = async () => {
+    if (!matchedMember) return;
+    setPosError('');
+    setPosMessage('');
+    setBusy(true);
+    try {
+      const pin = await adminCreateMemberPin({
+        hours: Math.max(1, inlinePinHours),
+        minutes: 0,
+        assignedPhone: matchedMember.phone,
+        note: `Issued at POS for ${matchedMember.name}`,
+      });
+      setGeneratedInlinePin(pin.code);
+      setPosMessage(
+        `Hour PIN ${pin.code} (${inlinePinHours}h) generated for ${matchedMember.name} (${matchedMember.phone}).`
+      );
+    } catch (err) {
+      setPosError(err instanceof Error ? err.message : 'Could not generate PIN.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSelectStation = (stId: string) => {
     setSelectedStationId(stId);
@@ -845,10 +1049,155 @@ export const PosTerminal: React.FC = () => {
 
       {posStep === 'ORDER' ? (
         <div className="space-y-4">
-          {/* SINGLE Unified Customer Entry (Locked when a Full Station is active) */}
+          {/* Incoming Member Play Requests Queue */}
+          {pendingMemberRequests.length > 0 && (
+            <div className="theme-surface border-2 border-emerald-400 rounded-xl p-4 shadow-sm space-y-3 bg-emerald-50/40">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  Incoming Member Play Requests ({pendingMemberRequests.length})
+                </div>
+                <span className="text-[11px] font-semibold text-emerald-700">
+                  Select Free Station &rarr; Done to auto-cut hours &amp; start countdown
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {pendingMemberRequests.map((req) => {
+                  const member = membersList.find((m) => m.uid === req.memberUid);
+                  const sel = getRequestSelection(req);
+                  const photoSrc = member?.photoUrl || req.memberPhotoUrl;
+                  const memberBalance = member?.remainingMinutes ?? 0;
+
+                  return (
+                    <div
+                      key={req.id}
+                      className="bg-white border border-emerald-200 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-11 h-11 rounded-full border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0">
+                          {isSafeImageUrl(photoSrc) ? (
+                            <img
+                              src={photoSrc}
+                              alt={req.memberName}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <User className="w-5 h-5 text-slate-400" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-slate-900 truncate">
+                              {req.memberName}
+                            </span>
+                            <span className="text-xs font-mono font-bold text-slate-600">
+                              {req.memberPhone}
+                            </span>
+                            {member && (
+                              <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                                {member.memberCode}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums">
+                            Balance:{' '}
+                            <strong
+                              className={
+                                memberBalance < sel.minutes ? 'text-red-600' : 'text-emerald-700'
+                              }
+                            >
+                              {formatDurationText(memberBalance, false)}
+                            </strong>{' '}
+                            · Requested: <strong>{formatDurationText(req.requestedMinutes, false)}</strong>{' '}
+                            ({req.gameName})
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <select
+                          value={sel.stationId}
+                          onChange={(e) =>
+                            updateRequestSelection(req, { stationId: e.target.value })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-900"
+                        >
+                          {allFreeStations.length === 0 ? (
+                            <option value="">No Free Station</option>
+                          ) : (
+                            allFreeStations.map((st) => (
+                              <option key={st.id} value={st.id}>
+                                Stn 0{st.stationNumber} (FREE)
+                              </option>
+                            ))
+                          )}
+                        </select>
+
+                        <select
+                          value={sel.gameId}
+                          onChange={(e) =>
+                            updateRequestSelection(req, { gameId: e.target.value })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-900 max-w-[160px]"
+                        >
+                          {availableGames.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          value={sel.minutes}
+                          onChange={(e) =>
+                            updateRequestSelection(req, { minutes: Number(e.target.value) })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-mono font-bold text-slate-900"
+                        >
+                          {[30, 60, 90, 120, 180, 240, 300].map((m) => (
+                            <option key={m} value={m}>
+                              {formatDurationText(m, false)}
+                            </option>
+                          ))}
+                          {![30, 60, 90, 120, 180, 240, 300].includes(req.requestedMinutes) && (
+                            <option value={req.requestedMinutes}>
+                              {formatDurationText(req.requestedMinutes, false)}
+                            </option>
+                          )}
+                        </select>
+
+                        <button
+                          type="button"
+                          disabled={busy || !sel.stationId || memberBalance < sel.minutes}
+                          onClick={() => handleAcceptMemberRequest(req)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Accept &amp; Start (Done)
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleRejectMemberRequest(req)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-600 text-xs font-bold"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* SINGLE Unified Customer Entry + Auto Member Lookup */}
           <form
             onSubmit={handleCustomerSubmit}
-            className="theme-surface border theme-border rounded-xl p-4 shadow-sm space-y-2.5"
+            className="theme-surface border theme-border rounded-xl p-4 shadow-sm space-y-3"
           >
             {isCustomerLockedToFullStation && (
               <div className="flex flex-wrap items-center justify-between gap-2 bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-xs text-red-800">
@@ -884,6 +1233,13 @@ export const PosTerminal: React.FC = () => {
                   onChange={(e) => {
                     const val = e.target.value;
                     setCustomerName(val);
+                    const matchedMem = membersList.find(
+                      (m) => m.name.toLowerCase() === val.toLowerCase()
+                    );
+                    if (matchedMem) {
+                      setCustomerPhone(matchedMem.phone);
+                      return;
+                    }
                     const matched = customers.find(
                       (c) => c.name.toLowerCase() === val.toLowerCase()
                     );
@@ -895,10 +1251,13 @@ export const PosTerminal: React.FC = () => {
                       phoneInputRef.current?.focus();
                     }
                   }}
-                  placeholder="Walk-in Customer"
+                  placeholder="Walk-in Customer or Member"
                   className="w-full px-3 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed"
                 />
                 <datalist id="pos-customers-list">
+                  {membersList.map((m) => (
+                    <option key={`m_${m.id}`} value={m.name} />
+                  ))}
                   {customers.map((c) => (
                     <option key={c.id} value={c.name} />
                   ))}
@@ -908,21 +1267,49 @@ export const PosTerminal: React.FC = () => {
               <div className="md:col-span-4">
                 <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1">
                   <Phone className="w-3.5 h-3.5 theme-accent-text" />
-                  Mobile Number {isCustomerLockedToFullStation ? '(Locked)' : ''}
+                  Mobile Number {isCustomerLockedToFullStation ? '(Locked)' : '(Auto Member Lookup)'}
                 </label>
                 <input
                   ref={phoneInputRef}
                   type="tel"
+                  list="pos-member-phones"
                   disabled={isCustomerLockedToFullStation}
                   value={
                     isCustomerLockedToFullStation
                       ? activeBooking?.customerPhone || 'Walk-in'
                       : customerPhone
                   }
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  placeholder="01XXXXXXXXX (Enter = Submit)"
+                  onChange={(e) => {
+                    const rawPhone = e.target.value;
+                    setCustomerPhone(rawPhone);
+                    setGeneratedInlinePin('');
+                    const norm = normalizePhoneForMatch(rawPhone);
+                    if (norm.length >= 6) {
+                      const foundMem =
+                        membersList.find((m) => normalizePhoneForMatch(m.phone) === norm) ||
+                        membersList.find((m) => normalizePhoneForMatch(m.phone).endsWith(norm));
+                      if (foundMem) {
+                        setCustomerName(foundMem.name);
+                        return;
+                      }
+                      const foundCust = customers.find(
+                        (c) => normalizePhoneForMatch(c.phone) === norm
+                      );
+                      if (foundCust && !customerName.trim()) {
+                        setCustomerName(foundCust.name);
+                      }
+                    }
+                  }}
+                  placeholder="01XXXXXXXXX (Member Phone Auto-Fills)"
                   className="w-full px-3 py-2.5 rounded-lg bg-white border border-slate-300 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed"
                 />
+                <datalist id="pos-member-phones">
+                  {membersList.map((m) => (
+                    <option key={m.id} value={m.phone}>
+                      {m.name} ({formatDurationText(m.remainingMinutes, false)})
+                    </option>
+                  ))}
+                </datalist>
               </div>
 
               <div className="md:col-span-4 flex items-center gap-2">
@@ -939,6 +1326,8 @@ export const PosTerminal: React.FC = () => {
                     onClick={() => {
                       setCustomerName('');
                       setCustomerPhone('');
+                      setGeneratedInlinePin('');
+                      setShowInlinePinForm(false);
                     }}
                     className="py-2.5 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600"
                   >
@@ -947,6 +1336,130 @@ export const PosTerminal: React.FC = () => {
                 )}
               </div>
             </div>
+
+            {/* Matched Member Card Strip */}
+            {matchedMember && !isCustomerLockedToFullStation && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-full border border-blue-200 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                      {isSafeImageUrl(matchedMember.photoUrl) ? (
+                        <img
+                          src={matchedMember.photoUrl}
+                          alt={matchedMember.name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <User className="w-5 h-5 text-blue-500" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">
+                          {matchedMember.name}
+                        </span>
+                        <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-white border border-blue-200 text-blue-800">
+                          {matchedMember.memberCode}
+                        </span>
+                        {!matchedMember.isActive && (
+                          <span className="text-[11px] font-bold text-red-700">SUSPENDED</span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-700 font-mono tabular-nums mt-0.5">
+                        Available Balance:{' '}
+                        <strong className="text-emerald-700 text-sm">
+                          {formatDurationText(matchedMember.remainingMinutes, false)}
+                        </strong>{' '}
+                        ({matchedMember.remainingMinutes} min)
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {stationIsFree && selectedStation && (
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          !matchedMember.isActive ||
+                          matchedMember.remainingMinutes < durationMinutes
+                        }
+                        onClick={handleStartWalkInMemberHours}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap shadow-sm"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Start {selectedStation.name} ({formatDurationText(durationMinutes, false)}{' '}
+                        Member Hours)
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleQuickMemberTopUp(1)}
+                      className="px-2.5 py-2 rounded-lg bg-white border border-blue-300 hover:bg-blue-100 text-blue-900 text-xs font-bold whitespace-nowrap"
+                    >
+                      +1h ({formatBDT(publicSettings.hourlyRate || 100)})
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleQuickMemberTopUp(2)}
+                      className="px-2.5 py-2 rounded-lg bg-white border border-blue-300 hover:bg-blue-100 text-blue-900 text-xs font-bold whitespace-nowrap"
+                    >
+                      +2h ({formatBDT((publicSettings.hourlyRate || 100) * 2)})
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowInlinePinForm((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Hour PIN
+                    </button>
+                  </div>
+                </div>
+
+                {showInlinePinForm && (
+                  <div className="border-t border-blue-200 pt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-700">
+                        Issue PIN for {matchedMember.phone}:
+                      </span>
+                      <select
+                        value={inlinePinHours}
+                        onChange={(e) => setInlinePinHours(Number(e.target.value))}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 font-mono font-bold text-slate-900"
+                      >
+                        {[1, 2, 3, 5, 10, 15, 20].map((h) => (
+                          <option key={h} value={h}>
+                            {h} {h === 1 ? 'Hour' : 'Hours'} ({h * 60}m)
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleGenerateInlineMemberPin}
+                        className="px-3 py-1.5 rounded-lg theme-accent-bg font-bold"
+                      >
+                        Generate PIN
+                      </button>
+                    </div>
+                    {generatedInlinePin && (
+                      <div className="flex items-center gap-2 bg-white border border-emerald-300 rounded-lg px-3 py-1">
+                        <span className="text-[11px] text-slate-500">Give Player PIN:</span>
+                        <span className="font-mono font-extrabold text-sm text-emerald-700 select-all">
+                          {generatedInlinePin}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </form>
 
           {/* Main 12-Col Layout: Left (Game + Food Pickers) | Right (Combined Single Bill) */}
@@ -1008,7 +1521,9 @@ export const PosTerminal: React.FC = () => {
                         {isGameAlreadyPaidFirst ? (
                           <>
                             <div className="text-[11px] font-bold text-emerald-700">
-                              PAY FIRST: {formatBDT(alreadyPaidGamingAmount)} PAID
+                              {isMemberHourSession
+                                ? 'MEMBER HOURS DEDUCTED'
+                                : `PAY FIRST: ${formatBDT(alreadyPaidGamingAmount)} PAID`}
                             </div>
                             <div className="font-mono text-xl font-extrabold text-emerald-700 tabular-nums">
                               ৳0 Due
@@ -1115,7 +1630,8 @@ export const PosTerminal: React.FC = () => {
                           Change Station
                         </button>
                       )}
-                      {alreadyPaidGamingAmount > 0 && selectedStation.status !== 'COMPLETED' && (
+                      {(alreadyPaidGamingAmount > 0 || isMemberHourSession) &&
+                        selectedStation.status !== 'COMPLETED' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1132,7 +1648,9 @@ export const PosTerminal: React.FC = () => {
                           Finish Early (No Refund)
                         </button>
                       )}
-                      {selectedStation.status !== 'COMPLETED' && alreadyPaidGamingAmount === 0 && (
+                      {selectedStation.status !== 'COMPLETED' &&
+                        alreadyPaidGamingAmount === 0 &&
+                        !isMemberHourSession && (
                         <button
                           type="button"
                           onClick={() =>
@@ -1429,7 +1947,9 @@ export const PosTerminal: React.FC = () => {
                           {selectedStation?.name} — {selectedStation?.selectedGameName}
                           {isGameAlreadyPaidFirst && (
                             <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
-                              PAID ({formatBDT(alreadyPaidGamingAmount)})
+                              {isMemberHourSession
+                                ? 'MEMBER HOURS'
+                                : `PAID (${formatBDT(alreadyPaidGamingAmount)})`}
                             </span>
                           )}
                         </span>
@@ -1439,7 +1959,7 @@ export const PosTerminal: React.FC = () => {
                       </label>
 
                       {includeActiveStationBill &&
-                        (alreadyPaidGamingAmount > 0 || cart.length > 0) &&
+                        (isMemberHourSession || alreadyPaidGamingAmount > 0 || cart.length > 0) &&
                         selectedStation?.status !== 'COMPLETED' && (
                           <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-50/60 border border-emerald-200 text-[11px] font-semibold text-emerald-800 cursor-pointer">
                             <input
@@ -1667,7 +2187,9 @@ export const PosTerminal: React.FC = () => {
                         {selectedStation?.name} — {selectedStation?.selectedGameName}
                         {isGameAlreadyPaidFirst && (
                           <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
-                            PAID FIRST ({formatBDT(alreadyPaidGamingAmount)})
+                            {isMemberHourSession
+                              ? 'MEMBER HOURS'
+                              : `PAID FIRST (${formatBDT(alreadyPaidGamingAmount)})`}
                           </span>
                         )}
                       </span>
@@ -1677,7 +2199,7 @@ export const PosTerminal: React.FC = () => {
                     </label>
 
                     {includeActiveStationBill &&
-                      (alreadyPaidGamingAmount > 0 || cart.length > 0) &&
+                      (isMemberHourSession || alreadyPaidGamingAmount > 0 || cart.length > 0) &&
                       selectedStation?.status !== 'COMPLETED' && (
                         <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-50/60 border border-emerald-200 text-[11px] font-semibold text-emerald-800 cursor-pointer">
                           <input

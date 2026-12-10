@@ -127,6 +127,7 @@ export const ALL_PERMISSIONS: PermissionKey[] = [
   'products',
   'inventory',
   'customers',
+  'members',
   'invoices',
   'reports',
   'owners',
@@ -150,6 +151,7 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<'SUPER_ADMIN' | 'MANAGER' | 'CASHI
     'products',
     'inventory',
     'customers',
+    'members',
     'invoices',
     'reports',
     'owners',
@@ -158,7 +160,17 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<'SUPER_ADMIN' | 'MANAGER' | 'CASHI
     'website_settings',
     'logs',
   ],
-  CASHIER: ['dashboard', 'pos', 'stations', 'bookings', 'prebookings', 'customers', 'invoices', 'cash'],
+  CASHIER: [
+    'dashboard',
+    'pos',
+    'stations',
+    'bookings',
+    'prebookings',
+    'customers',
+    'members',
+    'invoices',
+    'cash',
+  ],
 };
 
 export const IMAGE_ASSETS = {

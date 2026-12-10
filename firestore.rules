@@ -104,7 +104,7 @@ service cloud.firestore {
              (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
              data.role in ['SUPER_ADMIN', 'MANAGER', 'CASHIER'] &&
-             data.permissions is list && data.permissions.size() <= 20 &&
+             data.permissions is list && data.permissions.size() <= 25 &&
              (data.permissions.size() == 0 || data.permissions[0] is string) &&
              data.isActive is bool;
     }
@@ -178,11 +178,13 @@ service cloud.firestore {
 
     function isValidBooking(data) {
       return data.keys().hasAll(['bookingCode', 'tokenNumber', 'source', 'customerName', 'customerPhone', 'stationId', 'gameId', 'gameName', 'bookingDate', 'startTimeSlot', 'durationMinutes', 'isUnlimited', 'status', 'depositAmount', 'hourlyRate', 'gamingCharge', 'paymentStatus']) &&
-             data.keys().hasOnly(['bookingCode', 'tokenNumber', 'source', 'customerId', 'customerName', 'customerPhone', 'stationId', 'stationNumber', 'gameId', 'gameName', 'bookingDate', 'startTimeSlot', 'durationMinutes', 'isUnlimited', 'specialRequest', 'status', 'depositAmount', 'hourlyRate', 'gamingCharge', 'paymentStatus', 'startedAtMs', 'pausedAtMs', 'accumulatedPausedMs', 'endedAtMs', 'extendedMinutes', 'alarmAcknowledged', 'staffEmail', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['bookingCode', 'tokenNumber', 'source', 'customerId', 'memberUid', 'paidByMembership', 'customerName', 'customerPhone', 'stationId', 'stationNumber', 'gameId', 'gameName', 'bookingDate', 'startTimeSlot', 'durationMinutes', 'isUnlimited', 'specialRequest', 'status', 'depositAmount', 'prepaidGamingAmount', 'hourlyRate', 'gamingCharge', 'paymentStatus', 'startedAtMs', 'pausedAtMs', 'accumulatedPausedMs', 'endedAtMs', 'extendedMinutes', 'alarmAcknowledged', 'staffEmail', 'createdAt', 'updatedAt']) &&
              data.bookingCode is string && data.bookingCode.size() >= 3 && data.bookingCode.size() <= 40 &&
              data.tokenNumber is string && data.tokenNumber.size() >= 2 && data.tokenNumber.size() <= 40 &&
              data.source in ['ONLINE_PREBOOKING', 'WALKIN_POS'] &&
              (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
+             (!('memberUid' in data) || (data.memberUid is string && data.memberUid.size() <= 128)) &&
+             (!('paidByMembership' in data) || data.paidByMembership is bool) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
              data.customerPhone is string && data.customerPhone.size() >= 4 && data.customerPhone.size() <= 30 &&
              data.stationId is string && data.stationId.size() >= 1 && data.stationId.size() <= 40 &&
@@ -196,6 +198,7 @@ service cloud.firestore {
              (!('specialRequest' in data) || (data.specialRequest is string && data.specialRequest.size() <= 400)) &&
              data.status in ['PENDING', 'CONFIRMED', 'RUNNING', 'PAUSED', 'COMPLETED', 'CANCELLED', 'REJECTED'] &&
              data.depositAmount is number && data.depositAmount >= 0 &&
+             (!('prepaidGamingAmount' in data) || (data.prepaidGamingAmount is number && data.prepaidGamingAmount >= 0)) &&
              data.hourlyRate is number && data.hourlyRate >= 0 &&
              data.gamingCharge is number && data.gamingCharge >= 0 &&
              data.paymentStatus in ['UNPAID', 'PARTIAL', 'PAID'] &&
@@ -260,12 +263,16 @@ service cloud.firestore {
 
     function isValidBusinessDay(data) {
       return data.keys().hasAll(['businessDate', 'status', 'openingTime', 'openingCash']) &&
-             data.keys().hasOnly(['businessDate', 'status', 'openingTime', 'closingTime', 'openingCash', 'expectedClosingCash', 'actualClosingCash', 'cashDifference', 'closedByEmail', 'reportSnapshot', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['businessDate', 'status', 'openingTime', 'closingTime', 'openingCash', 'expectedClosingCash', 'actualClosingCash', 'cashDifference', 'manualDailyTotal', 'manualAdjustmentNote', 'manualUpdatedAt', 'manualUpdatedBy', 'closedByEmail', 'reportSnapshot', 'createdAt', 'updatedAt']) &&
              data.businessDate is string && data.businessDate.size() >= 8 && data.businessDate.size() <= 20 &&
              data.status in ['OPEN', 'CLOSED'] &&
              data.openingTime is string && data.openingTime.size() <= 40 &&
              (!('closingTime' in data) || (data.closingTime is string && data.closingTime.size() <= 40)) &&
-             data.openingCash is number && data.openingCash >= 0;
+             data.openingCash is number && data.openingCash >= 0 &&
+             (!('manualDailyTotal' in data) || (data.manualDailyTotal is number && data.manualDailyTotal >= 0)) &&
+             (!('manualAdjustmentNote' in data) || (data.manualAdjustmentNote is string && data.manualAdjustmentNote.size() <= 200)) &&
+             (!('manualUpdatedAt' in data) || data.manualUpdatedAt is number) &&
+             (!('manualUpdatedBy' in data) || (data.manualUpdatedBy is string && data.manualUpdatedBy.size() <= 128));
     }
 
     function isValidMediaAsset(data) {
@@ -286,6 +293,73 @@ service cloud.firestore {
              data.targetType is string && data.targetType.size() <= 60 &&
              data.targetId is string && data.targetId.size() <= 128 &&
              data.details is string && data.details.size() <= 500;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'memberCode', 'name', 'phone', 'remainingMinutes', 'totalPurchasedMinutes', 'totalUsedMinutes', 'profileCompleted', 'isActive']) &&
+             data.keys().hasOnly(['uid', 'email', 'memberCode', 'name', 'phone', 'photoUrl', 'remainingMinutes', 'totalPurchasedMinutes', 'totalUsedMinutes', 'lastRedeemedPinId', 'profileCompleted', 'isActive', 'createdAt', 'updatedAt']) &&
+             data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 128 &&
+             data.memberCode is string && data.memberCode.size() >= 3 && data.memberCode.size() <= 32 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 30 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 600000)) &&
+             data.remainingMinutes is number && data.remainingMinutes >= 0 &&
+             data.totalPurchasedMinutes is number && data.totalPurchasedMinutes >= 0 &&
+             data.totalUsedMinutes is number && data.totalUsedMinutes >= 0 &&
+             (!('lastRedeemedPinId' in data) || (data.lastRedeemedPinId is string && data.lastRedeemedPinId.size() <= 40)) &&
+             data.profileCompleted is bool &&
+             data.isActive is bool;
+    }
+
+    function isValidMemberPin(data) {
+      return data.keys().hasAll(['code', 'minutesValue', 'status', 'createdByEmail']) &&
+             data.keys().hasOnly(['code', 'minutesValue', 'status', 'assignedPhone', 'note', 'redeemedByUid', 'redeemedByName', 'redeemedByEmail', 'createdByEmail', 'createdAt', 'redeemedAt']) &&
+             data.code is string && data.code.size() >= 4 && data.code.size() <= 40 &&
+             data.minutesValue is number && data.minutesValue >= 1 && data.minutesValue <= 60000 &&
+             data.status in ['ACTIVE', 'REDEEMED', 'CANCELLED'] &&
+             (!('assignedPhone' in data) || (data.assignedPhone is string && data.assignedPhone.size() <= 30)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             (!('redeemedByUid' in data) || (data.redeemedByUid is string && data.redeemedByUid.size() <= 128)) &&
+             (!('redeemedByName' in data) || (data.redeemedByName is string && data.redeemedByName.size() <= 100)) &&
+             (!('redeemedByEmail' in data) || (data.redeemedByEmail is string && data.redeemedByEmail.size() <= 128)) &&
+             data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 128;
+    }
+
+    function isValidMemberRequest(data) {
+      return data.keys().hasAll(['memberUid', 'memberEmail', 'memberName', 'memberPhone', 'requestedMinutes', 'gameId', 'gameName', 'status']) &&
+             data.keys().hasOnly(['memberUid', 'memberEmail', 'memberName', 'memberPhone', 'memberPhotoUrl', 'requestedMinutes', 'approvedMinutes', 'gameId', 'gameName', 'preferredStationId', 'assignedStationId', 'assignedStationNumber', 'bookingId', 'status', 'note', 'handledByEmail', 'createdAt', 'updatedAt']) &&
+             data.memberUid is string && data.memberUid.size() >= 1 && data.memberUid.size() <= 128 &&
+             data.memberEmail is string && data.memberEmail.size() >= 3 && data.memberEmail.size() <= 128 &&
+             data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100 &&
+             data.memberPhone is string && data.memberPhone.size() >= 4 && data.memberPhone.size() <= 30 &&
+             (!('memberPhotoUrl' in data) || (data.memberPhotoUrl is string && data.memberPhotoUrl.size() <= 600000)) &&
+             data.requestedMinutes is number && data.requestedMinutes >= 10 && data.requestedMinutes <= 1800 &&
+             (!('approvedMinutes' in data) || (data.approvedMinutes is number && data.approvedMinutes >= 0 && data.approvedMinutes <= 1800)) &&
+             data.gameId is string && data.gameId.size() >= 1 && data.gameId.size() <= 128 &&
+             data.gameName is string && data.gameName.size() >= 1 && data.gameName.size() <= 120 &&
+             (!('preferredStationId' in data) || (data.preferredStationId is string && data.preferredStationId.size() <= 40)) &&
+             (!('assignedStationId' in data) || (data.assignedStationId is string && data.assignedStationId.size() <= 40)) &&
+             (!('assignedStationNumber' in data) || data.assignedStationNumber is number) &&
+             (!('bookingId' in data) || (data.bookingId is string && data.bookingId.size() <= 128)) &&
+             data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED'] &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             (!('handledByEmail' in data) || (data.handledByEmail is string && data.handledByEmail.size() <= 128));
+    }
+
+    function isValidMemberHourTx(data) {
+      return data.keys().hasAll(['memberUid', 'memberName', 'memberPhone', 'type', 'minutesDelta', 'previousMinutes', 'newMinutes', 'note', 'actorEmail']) &&
+             data.keys().hasOnly(['memberUid', 'memberName', 'memberPhone', 'type', 'minutesDelta', 'previousMinutes', 'newMinutes', 'referenceId', 'note', 'actorEmail', 'createdAt']) &&
+             data.memberUid is string && data.memberUid.size() >= 1 && data.memberUid.size() <= 128 &&
+             data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100 &&
+             data.memberPhone is string && data.memberPhone.size() >= 4 && data.memberPhone.size() <= 30 &&
+             data.type in ['PIN_REDEEM', 'ADMIN_TOPUP', 'SESSION_DEDUCT', 'REFUND_ADJUST'] &&
+             data.minutesDelta is number &&
+             data.previousMinutes is number && data.previousMinutes >= 0 &&
+             data.newMinutes is number && data.newMinutes >= 0 &&
+             (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128)) &&
+             data.note is string && data.note.size() <= 240 &&
+             data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 128;
     }
 
     // 4. Collection Rules
@@ -383,6 +457,9 @@ service cloud.firestore {
           incoming().source == 'ONLINE_PREBOOKING' &&
           incoming().status == 'PENDING' &&
           incoming().depositAmount == 0 &&
+          !('prepaidGamingAmount' in incoming()) &&
+          !('paidByMembership' in incoming()) &&
+          !('memberUid' in incoming()) &&
           incoming().paymentStatus == 'UNPAID' &&
           incoming().gamingCharge == 0 &&
           !('staffEmail' in incoming()) &&
@@ -425,6 +502,7 @@ service cloud.firestore {
       allow get, list: if isStaff();
       allow create: if isStaff() && isValidId(dateId) && isValidBusinessDay(incoming());
       allow update: if isStaff() && isValidId(dateId) && isValidBusinessDay(incoming()) && incoming().businessDate == existing().businessDate;
+      allow delete: if isStaff() && isValidId(dateId);
     }
 
     match /media_gallery/{mediaId} {
@@ -436,6 +514,132 @@ service cloud.firestore {
     match /activity_logs/{logId} {
       allow get, list: if isManagerOrAbove();
       allow create: if isStaff() && isValidId(logId) && isValidActivityLog(incoming()) && incoming().actorEmail.lower() == userEmailLower();
+    }
+
+    match /members/{memberId} {
+      allow get: if isStaff() || (isSignedIn() && request.auth.uid == memberId);
+      allow list: if isStaff();
+      allow create: if isValidId(memberId) && isValidMember(incoming()) && (
+        isStaff() ||
+        (
+          isSignedIn() &&
+          memberId == request.auth.uid &&
+          incoming().uid == request.auth.uid &&
+          incoming().email.lower() == userEmailLower() &&
+          incoming().remainingMinutes == 0 &&
+          incoming().totalPurchasedMinutes == 0 &&
+          incoming().totalUsedMinutes == 0 &&
+          incoming().isActive == true &&
+          !('lastRedeemedPinId' in incoming())
+        )
+      );
+      allow update: if isValidId(memberId) && isValidMember(incoming()) && (
+        isStaff() ||
+        (
+          isSignedIn() &&
+          request.auth.uid == memberId &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().memberCode == existing().memberCode &&
+          incoming().remainingMinutes == existing().remainingMinutes &&
+          incoming().totalPurchasedMinutes == existing().totalPurchasedMinutes &&
+          incoming().totalUsedMinutes == existing().totalUsedMinutes &&
+          incoming().isActive == existing().isActive &&
+          ((!('lastRedeemedPinId' in incoming()) && !('lastRedeemedPinId' in existing())) ||
+           ('lastRedeemedPinId' in incoming() && 'lastRedeemedPinId' in existing() && incoming().lastRedeemedPinId == existing().lastRedeemedPinId)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'photoUrl', 'profileCompleted', 'updatedAt'])
+        ) ||
+        (
+          isSignedIn() &&
+          request.auth.uid == memberId &&
+          existing().isActive == true &&
+          'lastRedeemedPinId' in incoming() &&
+          isValidId(incoming().lastRedeemedPinId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['remainingMinutes', 'totalPurchasedMinutes', 'lastRedeemedPinId', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)) &&
+          get(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)).data.status == 'ACTIVE' &&
+          (!('assignedPhone' in get(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)).data) ||
+           get(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)).data.assignedPhone == '' ||
+           get(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)).data.assignedPhone == existing().phone) &&
+          getAfter(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)).data.status == 'REDEEMED' &&
+          getAfter(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)).data.redeemedByUid == request.auth.uid &&
+          incoming().remainingMinutes == existing().remainingMinutes + get(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)).data.minutesValue &&
+          incoming().totalPurchasedMinutes == existing().totalPurchasedMinutes + get(/databases/$(database)/documents/member_pins/$(incoming().lastRedeemedPinId)).data.minutesValue
+        )
+      );
+      allow delete: if isSuperAdmin() && isValidId(memberId);
+    }
+
+    match /member_pins/{pinId} {
+      allow get: if isStaff() || (isSignedIn() && (resource == null || existing().status == 'ACTIVE' || existing().redeemedByUid == request.auth.uid));
+      allow list: if isStaff();
+      allow create: if isStaff() &&
+        isValidId(pinId) &&
+        isValidMemberPin(incoming()) &&
+        incoming().code == pinId &&
+        incoming().status == 'ACTIVE' &&
+        incoming().createdByEmail.lower() == userEmailLower();
+      allow update: if isValidId(pinId) && isValidMemberPin(incoming()) && (
+        isStaff() ||
+        (
+          isSignedIn() &&
+          existing().status == 'ACTIVE' &&
+          incoming().status == 'REDEEMED' &&
+          incoming().code == existing().code &&
+          incoming().minutesValue == existing().minutesValue &&
+          incoming().createdByEmail == existing().createdByEmail &&
+          (!('assignedPhone' in existing()) ||
+           existing().assignedPhone == '' ||
+           existing().assignedPhone == get(/databases/$(database)/documents/members/$(request.auth.uid)).data.phone) &&
+          incoming().redeemedByUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedByUid', 'redeemedByName', 'redeemedByEmail', 'redeemedAt']) &&
+          getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.lastRedeemedPinId == pinId
+        )
+      );
+      allow delete: if isManagerOrAbove() && isValidId(pinId);
+    }
+
+    match /member_requests/{requestId} {
+      allow get: if isStaff() || (isSignedIn() && existing().memberUid == request.auth.uid);
+      allow list: if isStaff() || (isSignedIn() && resource.data.memberUid == request.auth.uid);
+      allow create: if isValidId(requestId) && isValidMemberRequest(incoming()) && (
+        isStaff() ||
+        (
+          isSignedIn() &&
+          incoming().memberUid == request.auth.uid &&
+          incoming().memberEmail.lower() == userEmailLower() &&
+          incoming().status == 'PENDING' &&
+          !('handledByEmail' in incoming()) &&
+          !('bookingId' in incoming()) &&
+          !('assignedStationId' in incoming())
+        )
+      );
+      allow update: if isValidId(requestId) && isValidMemberRequest(incoming()) && (
+        isStaff() ||
+        (
+          isSignedIn() &&
+          existing().memberUid == request.auth.uid &&
+          existing().status == 'PENDING' &&
+          incoming().status == 'CANCELLED' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin() && isValidId(requestId);
+    }
+
+    match /member_hour_txs/{txId} {
+      allow get: if isStaff() || (isSignedIn() && existing().memberUid == request.auth.uid);
+      allow list: if isStaff() || (isSignedIn() && resource.data.memberUid == request.auth.uid);
+      allow create: if isValidId(txId) && isValidMemberHourTx(incoming()) && (
+        isStaff() ||
+        (
+          isSignedIn() &&
+          incoming().memberUid == request.auth.uid &&
+          incoming().type == 'PIN_REDEEM' &&
+          incoming().actorEmail.lower() == userEmailLower() &&
+          incoming().minutesDelta > 0
+        )
+      );
     }
   }
 }

@@ -1,5 +1,5 @@
-import { deleteApp, initializeApp } from 'firebase/app';
-import { createUserWithEmailAndPassword, getAuth, signOut } from 'firebase/auth';
+import { initializeApp } from 'firebase/app';
+import { GoogleAuthProvider, getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -7,6 +7,9 @@ const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const SUPER_ADMIN_EMAIL = 'mohammadabdulwazed1@gmail.com';
 export const FIREBASE_CONSOLE_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
@@ -19,28 +22,11 @@ export function toStaffAuthEmail(usernameOrEmail: string): string {
 }
 
 export function extractDisplayUsername(usernameOrEmail: string): string {
-  const clean = usernameOrEmail.trim().toLowerCase();
+  const clean = (usernameOrEmail || '').trim().toLowerCase();
   if (clean.endsWith('@staff.anowaragaming.local')) {
     return clean.replace('@staff.anowaragaming.local', '');
   }
   return clean;
-}
-
-/**
- * Provisions a Firebase Email/Password account using a secondary Firebase app instance
- * so creating a Manager or Cashier account does not sign out the active Super Admin.
- */
-export async function provisionStaffFirebaseUser(email: string, password: string): Promise<string> {
-  const secondaryApp = initializeApp(firebaseConfig, `staff-provision-${Date.now()}`);
-  try {
-    const secondaryAuth = getAuth(secondaryApp);
-    const cred = await createUserWithEmailAndPassword(secondaryAuth, email, password);
-    const uid = cred.user.uid;
-    await signOut(secondaryAuth);
-    return uid;
-  } finally {
-    await deleteApp(secondaryApp);
-  }
 }
 
 export enum OperationType {

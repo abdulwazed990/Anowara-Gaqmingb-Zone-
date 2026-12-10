@@ -149,6 +149,8 @@
         "tokenNumber": { "type": "string", "maxLength": 40 },
         "source": { "type": "string", "enum": ["ONLINE_PREBOOKING", "WALKIN_POS"] },
         "customerId": { "type": "string", "maxLength": 128 },
+        "memberUid": { "type": "string", "maxLength": 128 },
+        "paidByMembership": { "type": "boolean" },
         "customerName": { "type": "string", "maxLength": 100 },
         "customerPhone": { "type": "string", "maxLength": 30 },
         "stationId": { "type": "string", "maxLength": 40 },
@@ -162,6 +164,7 @@
         "specialRequest": { "type": "string", "maxLength": 400 },
         "status": { "type": "string", "enum": ["PENDING", "CONFIRMED", "RUNNING", "PAUSED", "COMPLETED", "CANCELLED", "REJECTED"] },
         "depositAmount": { "type": "number" },
+        "prepaidGamingAmount": { "type": "number" },
         "hourlyRate": { "type": "number" },
         "gamingCharge": { "type": "number" },
         "paymentStatus": { "type": "string", "enum": ["UNPAID", "PARTIAL", "PAID"] },
@@ -268,6 +271,10 @@
         "expectedClosingCash": { "type": "number" },
         "actualClosingCash": { "type": "number" },
         "cashDifference": { "type": "number" },
+        "manualDailyTotal": { "type": "number" },
+        "manualAdjustmentNote": { "type": "string", "maxLength": 200 },
+        "manualUpdatedAt": { "type": "number" },
+        "manualUpdatedBy": { "type": "string", "maxLength": 128 },
         "closedByEmail": { "type": "string", "maxLength": 128 },
         "reportSnapshot": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -302,6 +309,92 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorEmail", "actorRole", "action", "targetType", "targetId", "details"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Google-authenticated customer membership account with phone, gallery avatar, and hour balance.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 128 },
+        "memberCode": { "type": "string", "maxLength": 32 },
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "photoUrl": { "type": "string", "maxLength": 600000 },
+        "remainingMinutes": { "type": "number" },
+        "totalPurchasedMinutes": { "type": "number" },
+        "totalUsedMinutes": { "type": "number" },
+        "lastRedeemedPinId": { "type": "string", "maxLength": 40 },
+        "profileCompleted": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "memberCode", "name", "phone", "remainingMinutes", "totalPurchasedMinutes", "totalUsedMinutes", "profileCompleted", "isActive"]
+    },
+    "MemberPin": {
+      "title": "MemberPin",
+      "description": "Staff-issued single-use Hour PIN code redeemable by members.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 40 },
+        "minutesValue": { "type": "number" },
+        "status": { "type": "string", "enum": ["ACTIVE", "REDEEMED", "CANCELLED"] },
+        "assignedPhone": { "type": "string", "maxLength": 30 },
+        "note": { "type": "string", "maxLength": 200 },
+        "redeemedByUid": { "type": "string", "maxLength": 128 },
+        "redeemedByName": { "type": "string", "maxLength": 100 },
+        "redeemedByEmail": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "redeemedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "minutesValue", "status", "createdByEmail"]
+    },
+    "MemberPlayRequest": {
+      "title": "MemberPlayRequest",
+      "description": "Live station play request sent by a member and accepted in Admin POS.",
+      "type": "object",
+      "properties": {
+        "memberUid": { "type": "string", "maxLength": 128 },
+        "memberEmail": { "type": "string", "maxLength": 128 },
+        "memberName": { "type": "string", "maxLength": 100 },
+        "memberPhone": { "type": "string", "maxLength": 30 },
+        "memberPhotoUrl": { "type": "string", "maxLength": 600000 },
+        "requestedMinutes": { "type": "number" },
+        "approvedMinutes": { "type": "number" },
+        "gameId": { "type": "string", "maxLength": 128 },
+        "gameName": { "type": "string", "maxLength": 120 },
+        "preferredStationId": { "type": "string", "maxLength": 40 },
+        "assignedStationId": { "type": "string", "maxLength": 40 },
+        "assignedStationNumber": { "type": "number" },
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED", "CANCELLED"] },
+        "note": { "type": "string", "maxLength": 300 },
+        "handledByEmail": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUid", "memberEmail", "memberName", "memberPhone", "requestedMinutes", "gameId", "gameName", "status"]
+    },
+    "MemberHourTx": {
+      "title": "MemberHourTx",
+      "description": "Member hour balance audit trail (PIN redemptions, admin top-ups, and session deductions).",
+      "type": "object",
+      "properties": {
+        "memberUid": { "type": "string", "maxLength": 128 },
+        "memberName": { "type": "string", "maxLength": 100 },
+        "memberPhone": { "type": "string", "maxLength": 30 },
+        "type": { "type": "string", "enum": ["PIN_REDEEM", "ADMIN_TOPUP", "SESSION_DEDUCT", "REFUND_ADJUST"] },
+        "minutesDelta": { "type": "number" },
+        "previousMinutes": { "type": "number" },
+        "newMinutes": { "type": "number" },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 240 },
+        "actorEmail": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUid", "memberName", "memberPhone", "type", "minutesDelta", "previousMinutes", "newMinutes", "note", "actorEmail"]
     }
   },
   "firestore": {
@@ -368,6 +461,22 @@
     "/activity_logs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
       "description": "Staff and admin action audit logs."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Customer membership profiles keyed by auth uid."
+    },
+    "/member_pins/{pinId}": {
+      "schema": { "$ref": "#/entities/MemberPin" },
+      "description": "Staff-issued redeemable hour PIN codes keyed by code."
+    },
+    "/member_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/MemberPlayRequest" },
+      "description": "Play requests submitted by members and accepted in Admin POS."
+    },
+    "/member_hour_txs/{txId}": {
+      "schema": { "$ref": "#/entities/MemberHourTx" },
+      "description": "Immutable member hour balance transactions."
     }
   }
 }

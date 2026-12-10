@@ -13,7 +13,6 @@ import {
 } from '../../lib/firestoreService';
 import {
   ALL_PERMISSIONS,
-  extractDisplayUsername,
   IMAGE_ASSETS,
   ROLE_DEFAULT_PERMISSIONS,
   THEME_DEFINITIONS,
@@ -78,8 +77,7 @@ export const AdminSettingsAndMedia: React.FC<{
     permissions: ROLE_DEFAULT_PERMISSIONS.CASHIER,
     isActive: true,
   });
-  const [staffUsernameInput, setStaffUsernameInput] = useState('');
-  const [staffPasswordInput, setStaffPasswordInput] = useState('');
+  const [staffEmailInput, setStaffEmailInput] = useState('');
   const [editingStaffEmail, setEditingStaffEmail] = useState<string | null>(null);
   const [savingStaff, setSavingStaff] = useState(false);
 
@@ -92,8 +90,7 @@ export const AdminSettingsAndMedia: React.FC<{
       permissions: ROLE_DEFAULT_PERMISSIONS.CASHIER,
       isActive: true,
     });
-    setStaffUsernameInput('');
-    setStaffPasswordInput('');
+    setStaffEmailInput('');
     setEditingStaffEmail(null);
   };
 
@@ -220,19 +217,9 @@ export const AdminSettingsAndMedia: React.FC<{
     setErr('');
     setMsg('');
 
-    const cleanUsername = staffUsernameInput.trim().toLowerCase().replace(/[^a-z0-9._@-]/g, '');
-    if (cleanUsername.length < 2) {
-      setErr('Staff username must be at least 2 characters.');
-      return;
-    }
-
-    const isNewAccount = !editingStaffEmail;
-    if (isNewAccount && staffPasswordInput.length < 4) {
-      setErr('Password must be at least 4 characters for new staff accounts.');
-      return;
-    }
-    if (staffPasswordInput.length > 0 && staffPasswordInput.length < 4) {
-      setErr('Password must be at least 4 characters.');
+    const cleanEmail = staffEmailInput.trim().toLowerCase();
+    if (!cleanEmail.includes('@') || cleanEmail.length < 5) {
+      setErr('Please enter a valid Google email address (e.g., manager@gmail.com).');
       return;
     }
 
@@ -241,15 +228,14 @@ export const AdminSettingsAndMedia: React.FC<{
       await saveStaffMember(
         {
           ...staffForm,
-          email: cleanUsername,
-          username: cleanUsername,
-          ...(staffPasswordInput ? { password: staffPasswordInput } : {}),
+          email: cleanEmail,
+          username: cleanEmail.split('@')[0],
         },
         staffProfile.email,
         staffProfile.role
       );
 
-      setMsg(`Saved staff login "${cleanUsername}" (${staffForm.role}).`);
+      setMsg(`Saved staff access for "${cleanEmail}" (${staffForm.role}). They can now sign in with Google.`);
       resetStaffForm();
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Unable to save staff account.');
@@ -263,9 +249,8 @@ export const AdminSettingsAndMedia: React.FC<{
     setErr('');
     setMsg('');
     try {
-      const uname = st.username || extractDisplayUsername(st.email);
-      await deleteStaffMember(uname, staffProfile.email, staffProfile.role);
-      setMsg(`Removed staff account "${uname}".`);
+      await deleteStaffMember(st.email, staffProfile.email, staffProfile.role);
+      setMsg(`Removed staff access for "${st.email}".`);
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Could not remove staff account.');
     }
@@ -518,7 +503,7 @@ export const AdminSettingsAndMedia: React.FC<{
               Staff & Role-Based Permissions
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Create username and password logins for Managers and Cashiers and assign module permissions.
+              Authorize staff Google email addresses for Managers and Cashiers so they can sign in securely from any device.
             </p>
           </div>
 
@@ -529,7 +514,7 @@ export const AdminSettingsAndMedia: React.FC<{
             >
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold text-slate-900">
-                  {editingStaffEmail ? 'Update Staff Account' : 'Add Staff Account'}
+                  {editingStaffEmail ? 'Update Staff Account' : 'Add Staff Google Account'}
                 </div>
                 {editingStaffEmail && (
                   <button
@@ -542,35 +527,19 @@ export const AdminSettingsAndMedia: React.FC<{
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Staff Username *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    disabled={Boolean(editingStaffEmail)}
-                    value={staffUsernameInput}
-                    onChange={(e) => setStaffUsernameInput(e.target.value)}
-                    placeholder="e.g., cashier1"
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 disabled:bg-slate-100 text-xs text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    {editingStaffEmail ? 'New Password (optional)' : 'Password (min 4 chars) *'}
-                  </label>
-                  <input
-                    type="password"
-                    required={!editingStaffEmail}
-                    minLength={editingStaffEmail ? 0 : 4}
-                    value={staffPasswordInput}
-                    onChange={(e) => setStaffPasswordInput(e.target.value)}
-                    placeholder={editingStaffEmail ? 'Leave blank to keep' : 'Minimum 4 characters'}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Staff Google Email *
+                </label>
+                <input
+                  type="email"
+                  required
+                  disabled={Boolean(editingStaffEmail)}
+                  value={staffEmailInput}
+                  onChange={(e) => setStaffEmailInput(e.target.value)}
+                  placeholder="e.g., rifat.primex@gmail.com"
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 disabled:bg-slate-100 text-xs text-slate-900"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -666,15 +635,14 @@ export const AdminSettingsAndMedia: React.FC<{
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {staffList.map((st) => {
-                    const displayUname = st.username || extractDisplayUsername(st.email);
                     const isCurrentUser =
-                      extractDisplayUsername(staffProfile?.email || '') === displayUname ||
+                      (staffProfile?.email || '').toLowerCase() === st.email.toLowerCase() ||
                       st.role === 'SUPER_ADMIN';
                     return (
                       <tr key={st.email} className="hover:bg-slate-50">
                         <td className="py-3 px-4">
                           <div className="font-semibold text-slate-900">{st.name}</div>
-                          <div className="text-slate-600 font-mono">@{displayUname}</div>
+                          <div className="text-slate-600 font-mono">{st.email}</div>
                           {!st.isActive && (
                             <span className="text-[11px] font-semibold text-red-600">
                               Suspended
@@ -690,8 +658,7 @@ export const AdminSettingsAndMedia: React.FC<{
                             onClick={() => {
                               setStaffForm(st);
                               setEditingStaffEmail(st.email);
-                              setStaffUsernameInput(displayUname);
-                              setStaffPasswordInput('');
+                              setStaffEmailInput(st.email);
                             }}
                             className="text-slate-700 hover:text-slate-900 font-medium underline"
                           >

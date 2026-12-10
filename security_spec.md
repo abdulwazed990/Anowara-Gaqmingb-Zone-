@@ -30,3 +30,8 @@
 10. **Audit Log Tampering**: Staff member attempts `update` or `delete` on `/activity_logs/{id}` -> `PERMISSION_DENIED`.
 11. **Timestamp Forgery on Pre-Booking**: Public pre-booking sets `createdAt` to a past timestamp instead of `request.time` -> `PERMISSION_DENIED`.
 12. **Array Bloat on Game Stations**: Staff attempts to write `assignedStationIds` with > 6 elements -> `PERMISSION_DENIED`.
+13. **Member Self-Granting Free Hours**: Signed-in member creates or updates `/members/{uid}` setting `remainingMinutes > 0` without atomically redeeming an `ACTIVE` `/member_pins/{pinId}` -> `PERMISSION_DENIED`.
+14. **Member PII List Scrape**: Signed-in non-staff member runs `list` on `/members` or `/member_pins` -> `PERMISSION_DENIED`.
+15. **Double-Redeem PIN Replay**: Member tries to redeem an already `REDEEMED` PIN or hijack another player's assigned PIN -> `PERMISSION_DENIED`.
+16. **Member Self-Accepting Play Request**: Member attempts to update `/member_requests/{id}` to `ACCEPTED` or inject `assignedStationId` -> `PERMISSION_DENIED`.
+

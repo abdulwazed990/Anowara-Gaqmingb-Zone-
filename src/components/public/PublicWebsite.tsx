@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Calendar,
   CheckCircle2,
   Clock,
@@ -39,6 +40,7 @@ import {
 } from '../../lib/utils';
 import type { GameCategory, Station } from '../../types';
 import { SafeImage } from '../SafeImage';
+import { MemberPortalSection } from './MemberPortalSection';
 
 const GAME_FILTERS: ('All' | GameCategory)[] = [
   'All',
@@ -149,6 +151,9 @@ export const PublicWebsite: React.FC = () => {
   } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showMemberLoginPage, setShowMemberLoginPage] = useState(
+    () => window.location.hash === '#member'
+  );
   const [gameCategory, setGameCategory] = useState<'All' | GameCategory>('All');
   const [gameSearch, setGameSearch] = useState('');
   const [foodFilter, setFoodFilter] = useState<'ALL' | 'DRINKS' | 'SNACKS'>('ALL');
@@ -250,8 +255,38 @@ export const PublicWebsite: React.FC = () => {
     });
   }, [availabilitySlots, bookingDate, selectedStationId, selectedDurationMins, isUnlimited, stations]);
 
+  useEffect(() => {
+    const syncMemberHash = () => {
+      setShowMemberLoginPage(window.location.hash === '#member');
+    };
+    window.addEventListener('hashchange', syncMemberHash);
+    return () => window.removeEventListener('hashchange', syncMemberHash);
+  }, []);
+
+  const openMemberLoginPage = () => {
+    setMobileMenuOpen(false);
+    window.location.hash = 'member';
+    setShowMemberLoginPage(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closeMemberLoginPage = () => {
+    if (window.location.hash === '#member') {
+      window.location.hash = '';
+    }
+    setShowMemberLoginPage(false);
+  };
+
   const scrollToSection = (id: string) => {
     setMobileMenuOpen(false);
+    if (showMemberLoginPage) {
+      closeMemberLoginPage();
+      window.setTimeout(() => {
+        const el = document.getElementById(id);
+        if (el) el.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+      return;
+    }
     const el = document.getElementById(id);
     if (el) el.scrollIntoView({ behavior: 'smooth' });
   };
@@ -328,6 +363,47 @@ export const PublicWebsite: React.FC = () => {
     ? `https://wa.me/${publicSettings.whatsapp.replace(/[^0-9]/g, '')}`
     : '';
 
+  if (showMemberLoginPage) {
+    return (
+      <div className="min-h-screen theme-canvas flex flex-col">
+        <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b theme-border">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={closeMemberLoginPage}
+              className="flex items-center gap-3 whitespace-nowrap shrink-0 text-left"
+            >
+              {isSafeImageUrl(publicSettings.logoUrl) && (
+                <SafeImage
+                  src={publicSettings.logoUrl}
+                  fallbackSrc={IMAGE_ASSETS.stationShowcase}
+                  alt={publicSettings.businessName}
+                  className="w-8 h-8 rounded object-cover border theme-border"
+                />
+              )}
+              <span className="font-display font-bold text-lg tracking-tight text-slate-900">
+                {publicSettings.businessName}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={closeMemberLoginPage}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white hover:border-slate-400 text-xs sm:text-sm font-semibold text-slate-800 whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back to Website
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1">
+          <MemberPortalSection />
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen theme-canvas">
       {/* Top Bar Contract: 3 zones (Brand wordmark | 5 nav links | 1 primary CTA) */}
@@ -376,26 +452,27 @@ export const PublicWebsite: React.FC = () => {
               Packages
             </button>
             <button
+              onClick={() => scrollToSection('pre-booking')}
+              className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
+            >
+              Pre-Book
+            </button>
+            <button
               onClick={() => scrollToSection('menu')}
               className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
             >
               Menu
             </button>
-            <button
-              onClick={() => scrollToSection('contact')}
-              className="hover:text-slate-950 transition-colors whitespace-nowrap shrink-0"
-            >
-              Location
-            </button>
           </nav>
 
-          {/* Zone 3: 1 Primary CTA + Mobile Toggle */}
+          {/* Zone 3: 1 Primary CTA (Be a Member) + Mobile Toggle */}
           <div className="flex items-center gap-3 shrink-0">
             <button
-              onClick={() => scrollToSection('pre-booking')}
-              className="hidden sm:inline-flex items-center justify-center px-4 py-2 rounded-lg theme-accent-bg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 shadow-sm"
+              type="button"
+              onClick={openMemberLoginPage}
+              className="inline-flex items-center justify-center px-3.5 sm:px-4 py-2 rounded-lg theme-accent-bg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 shadow-sm"
             >
-              Book Station
+              Be a Member
             </button>
             <button
               onClick={() => setMobileMenuOpen((v) => !v)}
@@ -415,6 +492,7 @@ export const PublicWebsite: React.FC = () => {
               { label: 'Gaming Stations', id: 'stations' },
               { label: 'Games Collection', id: 'games' },
               { label: 'Gaming Packages', id: 'packages' },
+              { label: 'Be a Member (Login & Hours)', id: 'membership' },
               { label: 'Food & Drinks', id: 'menu' },
               { label: 'Pre-Booking', id: 'pre-booking' },
               { label: 'Contact & Location', id: 'contact' },
@@ -486,6 +564,13 @@ export const PublicWebsite: React.FC = () => {
                   <Gamepad2 className="w-4 h-4" />
                   Explore Games
                 </button>
+                <button
+                  onClick={openMemberLoginPage}
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-lg border border-slate-300 bg-white/95 hover:border-[var(--theme-accent)] text-slate-900 font-semibold text-sm transition-colors whitespace-nowrap shrink-0 shadow-sm"
+                >
+                  <Users className="w-4 h-4 theme-accent-text" />
+                  Be a Member
+                </button>
               </div>
 
               {/* Arena Light Theme Selector Strip */}
@@ -549,6 +634,9 @@ export const PublicWebsite: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* 1B. BE A MEMBER / CUSTOMER MEMBERSHIP PORTAL (TOP POSITION) */}
+      <MemberPortalSection />
 
       {/* FEATURED ARENA THEMES SHOWCASE (GTA V, FIFA 26, TEKKEN 6 & LIGHT CLASSIC) */}
       <section className="py-14 theme-surface-alt border-b theme-border">
@@ -1321,6 +1409,9 @@ export const PublicWebsite: React.FC = () => {
             </button>
             <button onClick={() => scrollToSection('packages')} className="hover:text-slate-950">
               Packages
+            </button>
+            <button onClick={() => scrollToSection('membership')} className="hover:text-slate-950">
+              Be a Member
             </button>
             <button onClick={() => scrollToSection('pre-booking')} className="hover:text-slate-950">
               Pre-Booking

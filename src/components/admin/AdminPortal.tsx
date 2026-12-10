@@ -8,6 +8,8 @@ import {
   Box,
   CalendarCheck,
   CalendarClock,
+  ChevronDown,
+  ChevronUp,
   Coffee,
   FileText,
   Gamepad2,
@@ -29,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useApp, useNowMs } from '../../context/AppContext';
 import { acknowledgeStationAlarm, extendStationSession } from '../../lib/firestoreService';
+import { SUPER_ADMIN_EMAIL } from '../../lib/firebase';
 import { THEME_DEFINITIONS, THEME_ORDER } from '../../lib/seedData';
 import { alarmAudio, getStationTimerState } from '../../lib/utils';
 import type { PermissionKey } from '../../types';
@@ -53,6 +56,9 @@ const CatalogAndInventory = lazy(() =>
 const CustomersAndInvoices = lazy(() =>
   import('./CustomersAndInvoices').then((m) => ({ default: m.CustomersAndInvoices }))
 );
+const MembersManagementView = lazy(() =>
+  import('./MembersManagementView').then((m) => ({ default: m.MembersManagementView }))
+);
 const AdminSettingsAndMedia = lazy(() =>
   import('./AdminSettingsAndMedia').then((m) => ({ default: m.AdminSettingsAndMedia }))
 );
@@ -73,6 +79,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: 'products', label: 'Food & Drinks', icon: Coffee },
   { id: 'inventory', label: 'Inventory', icon: Box },
   { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'members', label: 'Members & Hour PINs', icon: KeyRound },
   { id: 'invoices', label: 'Invoices & Tokens', icon: FileText },
   { id: 'reports', label: 'Daily Reports', icon: BarChart3 },
   { id: 'owners', label: 'Owner Accounts (40/30/30)', icon: Wallet },
@@ -165,64 +172,67 @@ const AdminAlarmBanner: React.FC<{ onGoToPos: () => void }> = ({ onGoToPos }) =>
 export const AdminPortal: React.FC = () => {
   const {
     authReady,
-    authStatusReady,
-    adminConfigured,
     staffProfile,
     authError,
     authBusy,
-    bootstrapAdmin,
-    loginAdmin,
+    signInWithGoogle,
+    loginWithEmailPassword,
     signOutStaff,
     hasPermission,
     activeTheme,
     setActiveTheme,
     publicSettings,
     setIsAdminView,
+    allMemberPlayRequests,
   } = useApp();
+
+  const pendingMemberRequestsCount = useMemo(
+    () => allMemberPlayRequests.filter((r) => r.status === 'PENDING').length,
+    [allMemberPlayRequests]
+  );
 
   const [activeTab, setActiveTab] = useState<PermissionKey>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const [usernameInput, setUsernameInput] = useState('');
+  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
-  const [displayNameInput, setDisplayNameInput] = useState('Owner / Super Admin');
 
   const returnToWebsite = () => {
     window.location.hash = '';
     setIsAdminView(false);
   };
 
-  const handleLoginSubmit = async (e: React.FormEvent) => {
+  const handleGoogleLogin = async () => {
+    try {
+      await signInWithGoogle();
+    } catch {
+      // Error surfaced cleanly via authError in context
+    }
+  };
+
+  const handleEmailLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      if (!adminConfigured) {
-        await bootstrapAdmin({
-          username: usernameInput,
-          password: passwordInput,
-          name: displayNameInput,
-        });
-      } else {
-        await loginAdmin({
-          username: usernameInput,
-          password: passwordInput,
-        });
-      }
+      await loginWithEmailPassword({
+        username: emailInput,
+        password: passwordInput,
+      });
       setPasswordInput('');
     } catch {
       // Error surfaced cleanly via authError in context
     }
   };
 
-  if (!authReady || !authStatusReady) {
+  if (!authReady) {
     return (
       <div className="min-h-screen theme-canvas flex items-center justify-center">
-        <div className="text-sm text-slate-500 font-medium">Verifying staff portal status...</div>
+        <div className="text-sm text-slate-500 font-medium">Connecting to live cloud workspace...</div>
       </div>
     );
   }
 
   if (!staffProfile) {
-    const isSetupMode = !adminConfigured;
     return (
       <div className="min-h-screen theme-canvas flex items-center justify-center p-6">
         <div className="max-w-md w-full theme-surface border theme-border rounded-2xl p-8 space-y-6 shadow-xl">
@@ -249,88 +259,96 @@ export const AdminPortal: React.FC = () => {
               </div>
             </div>
             <h1 className="font-display font-bold text-2xl text-slate-900">
-              {isSetupMode ? 'First-Run Admin Account Setup' : 'Staff & Admin Portal Login'}
+              Staff & Admin Portal Login
             </h1>
             <p className="text-xs text-slate-600 leading-relaxed">
-              {isSetupMode
-                ? 'Set your Super Admin username and password to unlock the POS, station timers, and business management portal.'
-                : 'Sign in with your authorized staff username and password to access counter POS, station management, and reports.'}
+              Sign in with your authorized Google account so active stations, POS sales, and ledgers sync live across Desktop and Mobile.
             </p>
           </div>
 
           {authError && (
-            <div className="bg-red-50 border border-red-300 rounded-lg p-3 text-xs text-red-700 leading-relaxed">
+            <div className="bg-red-50 border border-red-300 rounded-lg p-3 text-xs text-red-700 leading-relaxed break-words">
               {authError}
             </div>
           )}
 
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
-            {isSetupMode && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Admin Display Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={displayNameInput}
-                  onChange={(e) => setDisplayNameInput(e.target.value)}
-                  placeholder="Owner / Super Admin"
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
-                />
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Username
-              </label>
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  required
-                  autoComplete="username"
-                  value={usernameInput}
-                  onChange={(e) => setUsernameInput(e.target.value)}
-                  placeholder="Enter staff username"
-                  className="w-full pl-10 pr-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Password
-              </label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="password"
-                  required
-                  minLength={4}
-                  autoComplete={isSetupMode ? 'new-password' : 'current-password'}
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Enter password"
-                  className="w-full pl-10 pr-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
-                />
-              </div>
-            </div>
-
+          <div className="space-y-3">
             <button
-              type="submit"
+              type="button"
+              onClick={handleGoogleLogin}
               disabled={authBusy}
-              className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg theme-accent-bg disabled:opacity-50 text-sm font-semibold transition-colors shadow-sm"
+              className="w-full inline-flex items-center justify-center gap-2.5 py-3 px-4 rounded-lg theme-accent-bg disabled:opacity-50 text-sm font-semibold transition-colors shadow-sm"
             >
-              <Lock className="w-4 h-4" />
-              {authBusy
-                ? 'Signing In...'
-                : isSetupMode
-                ? 'Save Admin Login & Enter Portal'
-                : 'Sign In to Admin Panel'}
+              <Shield className="w-4 h-4" />
+              {authBusy ? 'Signing In...' : 'Sign in with Google'}
             </button>
-          </form>
+            <div className="text-[11px] text-slate-500 text-center leading-relaxed">
+              Owner account (<span className="font-mono text-slate-700">{SUPER_ADMIN_EMAIL}</span>) and authorized staff emails connect directly to your shared cloud database.
+            </div>
+          </div>
+
+          <div className="border-t border-slate-200 pt-3">
+            <button
+              type="button"
+              onClick={() => setShowEmailForm((v) => !v)}
+              className="w-full inline-flex items-center justify-between text-xs font-medium text-slate-500 hover:text-slate-800 py-1"
+            >
+              <span>Use Staff Email & Password Instead</span>
+              {showEmailForm ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {showEmailForm && (
+              <form onSubmit={handleEmailLoginSubmit} className="space-y-3 mt-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Staff Email
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="email"
+                      required
+                      autoComplete="username"
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      placeholder="staff@gmail.com"
+                      className="w-full pl-10 pr-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete="current-password"
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="Enter password"
+                      className="w-full pl-10 pr-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-50 text-xs font-semibold"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Sign In with Email & Password
+                </button>
+              </form>
+            )}
+          </div>
 
           <button
             type="button"
@@ -391,7 +409,13 @@ export const AdminPortal: React.FC = () => {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
+                <span className="truncate flex-1 text-left">{item.label}</span>
+                {(item.id === 'members' || item.id === 'pos') &&
+                  pendingMemberRequestsCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold">
+                      {pendingMemberRequestsCount}
+                    </span>
+                  )}
               </button>
             );
           })}
@@ -455,9 +479,7 @@ export const AdminPortal: React.FC = () => {
 
             <div className="hidden sm:block text-right">
               <div className="text-xs font-semibold text-slate-900">{staffProfile.name}</div>
-              <div className="text-[11px] text-slate-500">
-                @{staffProfile.username || staffProfile.email.split('@')[0]}
-              </div>
+              <div className="text-[11px] text-slate-500">{staffProfile.email}</div>
             </div>
             {hasPermission('pos') && effectiveTab !== 'pos' && (
               <button
@@ -505,6 +527,9 @@ export const AdminPortal: React.FC = () => {
             {effectiveTab === 'products' && <CatalogAndInventory section="PRODUCTS" />}
             {effectiveTab === 'inventory' && <CatalogAndInventory section="INVENTORY" />}
             {effectiveTab === 'customers' && <CustomersAndInvoices mode="CUSTOMERS" />}
+            {effectiveTab === 'members' && (
+              <MembersManagementView onGoToPos={() => setActiveTab('pos')} />
+            )}
             {effectiveTab === 'invoices' && <CustomersAndInvoices mode="INVOICES" />}
             {effectiveTab === 'reports' && <ReportsAndCash mode="REPORTS" />}
             {effectiveTab === 'owners' && <OwnerAccountsView />}
