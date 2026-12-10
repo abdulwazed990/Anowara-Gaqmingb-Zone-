@@ -1,17 +1,50 @@
-import { deleteApp, initializeApp } from 'firebase/app';
+import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import { GoogleAuthProvider, getAuth, type Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+
+function createPersistentFirestore(targetApp: FirebaseApp, databaseId: string): Firestore {
+  try {
+    return initializeFirestore(
+      targetApp,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      databaseId
+    );
+  } catch {
+    try {
+      return initializeFirestore(
+        targetApp,
+        { localCache: memoryLocalCache() },
+        databaseId
+      );
+    } catch {
+      return getFirestore(targetApp, databaseId);
+    }
+  }
+}
 
 // Primary Firebase instance strictly for Public Storefront & Staff/Admin Username-Password Auth
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = createPersistentFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
 // Isolated Firebase instance strictly for Customer Membership Google Sign-In
 // Prevents Customer Gmail logins from ever touching or authenticating the Admin/POS session.
 const memberApp = initializeApp(firebaseConfig, 'member-portal');
-export const memberDb = getFirestore(memberApp, firebaseConfig.firestoreDatabaseId);
+export const memberDb = createPersistentFirestore(memberApp, firebaseConfig.firestoreDatabaseId);
 export const memberAuth = getAuth(memberApp);
 
 export const googleProvider = new GoogleAuthProvider();

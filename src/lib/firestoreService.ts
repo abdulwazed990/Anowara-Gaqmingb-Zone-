@@ -698,9 +698,12 @@ export function subscribeAdminData(
 
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'business_days'), orderBy('businessDate', 'desc'), limit(180)),
+      query(collection(db, 'business_days'), orderBy('businessDate', 'desc'), limit(2500)),
       (snap) => {
-        handlers.onBusinessDays(snap.docs.map((d) => normalizeDoc<BusinessDay>(d.id, d.data())));
+        const docs = snap.docs
+          .map((d) => normalizeDoc<BusinessDay>(d.id, d.data()))
+          .sort((a, b) => (b.businessDate || '').localeCompare(a.businessDate || ''));
+        handlers.onBusinessDays(docs);
       },
       safeError(OperationType.LIST, 'business_days')
     )
@@ -2706,6 +2709,10 @@ export async function updateDailyTotalOverride(params: {
     if (existingSnap.exists()) {
       const existing = normalizeDoc<BusinessDay>(existingSnap.id, existingSnap.data());
       const updatePayload: Record<string, unknown> = {
+        businessDate: existing.businessDate || businessDate,
+        status: existing.status === 'CLOSED' ? 'CLOSED' : 'OPEN',
+        openingTime: existing.openingTime || '10:00 AM',
+        openingCash: typeof existing.openingCash === 'number' ? Math.max(0, existing.openingCash) : 0,
         manualDailyTotal: dailyTotal,
         manualAdjustmentNote: note,
         manualUpdatedAt: nowMs,
@@ -2812,6 +2819,124 @@ export function buildMonthlyOwnerSummary(params: {
     monthlyExpenses: 0,
     dailyRows,
   };
+}
+
+export interface LifetimeMonthBucket {
+  monthKey: string;
+  daysCount: number;
+  totalNet: number;
+}
+
+export function buildLifetimeOwnerSummary(businessDays: BusinessDay[]): {
+  lifetimeTotalNet: number;
+  totalSavedDays: number;
+  allDailyRows: MonthlyDailySummaryRow[];
+  months: LifetimeMonthBucket[];
+} {
+  const manualDays = businessDays
+    .filter(
+      (d) =>
+        typeof d.businessDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(d.businessDate) &&
+        typeof d.manualDailyTotal === 'number'
+    )
+    .sort((a, b) => b.businessDate.localeCompare(a.businessDate));
+
+  const monthMap = new Map<string, LifetimeMonthBucket>();
+  const allDailyRows: MonthlyDailySummaryRow[] = manualDays.map((bDay) => {
+    const manualAmount = Math.max(0, Math.round(bDay.manualDailyTotal || 0));
+    const monthKey = bDay.businessDate.slice(0, 7);
+    const prev = monthMap.get(monthKey);
+    if (prev) {
+      prev.daysCount += 1;
+      prev.totalNet += manualAmount;
+    } else {
+      monthMap.set(monthKey, {
+        monthKey,
+        daysCount: 1,
+        totalNet: manualAmount,
+      });
+    }
+    return {
+      businessDate: bDay.businessDate,
+      calculatedNetSales: manualAmount,
+      finalNetSales: manualAmount,
+      isManuallyEdited: true,
+      adjustmentNote: bDay.manualAdjustmentNote || '',
+      gamingRevenue: 0,
+      foodRevenue: 0,
+      expenses: 0,
+    };
+  });
+
+  const lifetimeTotalNet = allDailyRows.reduce((s, r) => s + r.finalNetSales, 0);
+  const months = Array.from(monthMap.values()).sort((a, b) =>
+    b.monthKey.localeCompare(a.monthKey)
+  );
+
+  return {
+    lifetimeTotalNet,
+    totalSavedDays: allDailyRows.length,
+    allDailyRows,
+    months,
+  };
+}
+
+export async function importOwnerLedgerEntries(
+  entries: { businessDate: string; dailyTotal: number; note?: string }[]
+): Promise<number> {
+  const actorEmail = requireStaffAuthEmail();
+  const normalized = entries
+    .map((e) => ({
+      businessDate: String(e.businessDate || '').trim(),
+      dailyTotal: Math.max(0, Math.round(Number(e.dailyTotal) || 0)),
+      note: String(e.note || '').trim().slice(0, 140),
+    }))
+    .filter((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.businessDate));
+
+  if (normalized.length === 0) {
+    throw new Error('No valid YYYY-MM-DD entries found in backup file.');
+  }
+
+  const nowMs = Date.now();
+  try {
+    for (let i = 0; i < normalized.length; i += 350) {
+      const chunk = normalized.slice(i, i + 350);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const dayRef = doc(db, 'business_days', item.businessDate);
+        batch.set(
+          dayRef,
+          {
+            businessDate: item.businessDate,
+            status: 'OPEN',
+            openingTime: '10:00 AM',
+            openingCash: 0,
+            manualDailyTotal: item.dailyTotal,
+            manualAdjustmentNote: item.note,
+            manualUpdatedAt: nowMs,
+            manualUpdatedBy: actorEmail,
+            createdAt: nowMs,
+            updatedAt: nowMs,
+          },
+          { merge: true }
+        );
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'business_days/import');
+  }
+
+  await logActivity(
+    actorEmail,
+    'STAFF',
+    'IMPORT_OWNER_LEDGER',
+    'business_day',
+    'batch',
+    `Restored ${normalized.length} manual owner income ledger entries`
+  );
+  return normalized.length;
 }
 
 export async function addCashMovementRecord(params: {
@@ -3216,6 +3341,7 @@ export async function restoreBackupPayload(payload: unknown, fileName: string): 
     games?: Game[];
     products?: Product[];
     mediaGallery?: MediaAsset[];
+    businessDays?: Partial<BusinessDay>[];
   };
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Invalid backup JSON payload.');
@@ -3269,6 +3395,24 @@ export async function restoreBackupPayload(payload: unknown, fileName: string): 
       }
     }
     await batch.commit();
+
+    if (Array.isArray(parsed.businessDays) && parsed.businessDays.length > 0) {
+      const validDays = parsed.businessDays.filter(
+        (d) =>
+          typeof d?.businessDate === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(d.businessDate) &&
+          typeof d.manualDailyTotal === 'number'
+      );
+      if (validDays.length > 0) {
+        await importOwnerLedgerEntries(
+          validDays.map((d) => ({
+            businessDate: d.businessDate!,
+            dailyTotal: Number(d.manualDailyTotal) || 0,
+            note: d.manualAdjustmentNote || '',
+          }))
+        );
+      }
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'backup/restore');
   }
@@ -3278,7 +3422,7 @@ export async function restoreBackupPayload(payload: unknown, fileName: string): 
     'RESTORE_BACKUP',
     'system',
     'backup',
-    `Restored configuration and catalog from ${fileName}`
+    `Restored configuration, catalog, and owner ledger from ${fileName}`
   );
 }
 

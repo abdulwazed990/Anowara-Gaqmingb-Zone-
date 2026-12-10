@@ -580,7 +580,12 @@ export const AdminPortal: React.FC = () => {
         <AdminAlarmBanner onGoToPos={() => setActiveTab('pos')} />
 
         {/* Active Module Viewport */}
-        <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto space-y-4">
+          {authError && (
+            <div className="bg-red-50 border border-red-300 rounded-lg px-4 py-3 text-xs text-red-700 break-words">
+              {authError}
+            </div>
+          )}
           <Suspense
             fallback={
               <div className="py-12 text-center text-xs font-medium text-slate-500">

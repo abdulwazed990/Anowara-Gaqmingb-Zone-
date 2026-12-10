@@ -1,9 +1,23 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, CheckCircle2, Edit3, Plus, Trash2, Users, Wallet, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Calendar,
+  Check,
+  CheckCircle2,
+  Download,
+  Edit3,
+  Plus,
+  Trash2,
+  Upload,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { calculateOwnerShares } from '../../lib/defaults';
 import {
+  buildLifetimeOwnerSummary,
   buildMonthlyOwnerSummary,
+  importOwnerLedgerEntries,
   updateDailyTotalOverride,
 } from '../../lib/firestoreService';
 import { formatBDT, getTodayDateStr } from '../../lib/utils';
@@ -21,6 +35,8 @@ export const OwnerAccountsView: React.FC = () => {
   const today = getTodayDateStr();
   const [selectedDate, setSelectedDate] = useState(today);
   const [selectedMonth, setSelectedMonth] = useState(today.slice(0, 7));
+  const [ledgerScope, setLedgerScope] = useState<'ALL' | 'MONTH'>('ALL');
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedDayRecord = useMemo(
     () => businessDays.find((d) => d.businessDate === selectedDate),
@@ -41,16 +57,17 @@ export const OwnerAccountsView: React.FC = () => {
     hasSavedManualEntry ? String(selectedDayManualTotal) : ''
   );
   const [noteInput, setNoteInput] = useState<string>(selectedDayRecord?.manualAdjustmentNote || '');
+  const [confirmTopDelete, setConfirmTopDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Quick manual entry directly inside Monthly Ledger Breakdown header
+  // Quick manual entry directly inside Ledger Breakdown header
   const [ledgerDateInput, setLedgerDateInput] = useState<string>(today);
   const [ledgerIncomeInput, setLedgerIncomeInput] = useState<string>('');
   const [ledgerNoteInput, setLedgerNoteInput] = useState<string>('');
 
-  // Inline table row editor inside Monthly Ledger Breakdown table (editable Date + Price + Note)
+  // Inline table row editor inside Ledger Breakdown table (editable Date + Price + Note)
   const [editingRowDate, setEditingRowDate] = useState<string | null>(null);
   const [rowDateInput, setRowDateInput] = useState<string>('');
   const [rowTotalInput, setRowTotalInput] = useState<string>('');
@@ -58,6 +75,7 @@ export const OwnerAccountsView: React.FC = () => {
   const [confirmDeleteDate, setConfirmDeleteDate] = useState<string | null>(null);
 
   useEffect(() => {
+    setConfirmTopDelete(false);
     setDailyTotalInput(
       typeof selectedDayRecord?.manualDailyTotal === 'number'
         ? String(Math.max(0, Math.round(selectedDayRecord.manualDailyTotal)))
@@ -80,6 +98,21 @@ export const OwnerAccountsView: React.FC = () => {
     [selectedMonth, businessDays, bookings, invoices, cashMovements, products, stations]
   );
 
+  const lifetimeSummary = useMemo(
+    () => buildLifetimeOwnerSummary(businessDays),
+    [businessDays]
+  );
+
+  const visibleRows = useMemo(
+    () => (ledgerScope === 'ALL' ? lifetimeSummary.allDailyRows : monthlySummary.dailyRows),
+    [ledgerScope, lifetimeSummary.allDailyRows, monthlySummary.dailyRows]
+  );
+
+  const visibleTotalNet = useMemo(
+    () => (ledgerScope === 'ALL' ? lifetimeSummary.lifetimeTotalNet : monthlySummary.monthlyTotalNet),
+    [ledgerScope, lifetimeSummary.lifetimeTotalNet, monthlySummary.monthlyTotalNet]
+  );
+
   const dailyShares = useMemo(
     () => calculateOwnerShares(selectedDayManualTotal),
     [selectedDayManualTotal]
@@ -88,6 +121,11 @@ export const OwnerAccountsView: React.FC = () => {
   const monthlyShares = useMemo(
     () => calculateOwnerShares(monthlySummary.monthlyTotalNet),
     [monthlySummary.monthlyTotalNet]
+  );
+
+  const lifetimeShares = useMemo(
+    () => calculateOwnerShares(lifetimeSummary.lifetimeTotalNet),
+    [lifetimeSummary.lifetimeTotalNet]
   );
 
   const handleSaveDailyTotal = async (e: React.FormEvent) => {
@@ -107,7 +145,7 @@ export const OwnerAccountsView: React.FC = () => {
         note: noteInput.trim(),
       });
       setStatusMsg(
-        `Saved daily total ${formatBDT(amount)} for ${selectedDate}. Owner 40/30/30 shares updated.`
+        `Saved daily total ${formatBDT(amount)} for ${selectedDate} permanently to cloud ledger.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save daily total.');
@@ -137,7 +175,7 @@ export const OwnerAccountsView: React.FC = () => {
       setLedgerIncomeInput('');
       setLedgerNoteInput('');
       setStatusMsg(
-        `Added ${ledgerDateInput} daily income: ${formatBDT(amount)}. Divided 40% / 30% / 30% across owners.`
+        `Added ${ledgerDateInput} daily income: ${formatBDT(amount)}. Saved permanently & divided 40% / 30% / 30%.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save daily income.');
@@ -201,9 +239,65 @@ export const OwnerAccountsView: React.FC = () => {
       });
       if (editingRowDate === targetDate) setEditingRowDate(null);
       setConfirmDeleteDate(null);
-      setStatusMsg(`Removed ${targetDate} from Monthly Ledger Breakdown.`);
+      setConfirmTopDelete(false);
+      setStatusMsg(`Removed ${targetDate} from Owner Ledger.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to remove ledger entry.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportOwnerLedger = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      totalSavedDays: lifetimeSummary.totalSavedDays,
+      lifetimeTotalNet: lifetimeSummary.lifetimeTotalNet,
+      entries: lifetimeSummary.allDailyRows.map((r) => ({
+        businessDate: r.businessDate,
+        dailyTotal: r.finalNetSales,
+        note: r.adjustmentNote,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `anowara-owner-ledger-${getTodayDateStr()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusMsg(`Downloaded backup of ${lifetimeSummary.totalSavedDays} saved day(s).`);
+  };
+
+  const handleImportOwnerLedger = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setStatusMsg('');
+    setErrorMsg('');
+    setBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        entries?: { businessDate: string; dailyTotal: number; note?: string }[];
+        businessDays?: { businessDate: string; manualDailyTotal?: number; manualAdjustmentNote?: string }[];
+      };
+      const entries = Array.isArray(parsed.entries)
+        ? parsed.entries
+        : Array.isArray(parsed.businessDays)
+        ? parsed.businessDays
+            .filter((d) => typeof d.manualDailyTotal === 'number')
+            .map((d) => ({
+              businessDate: d.businessDate,
+              dailyTotal: Number(d.manualDailyTotal) || 0,
+              note: d.manualAdjustmentNote || '',
+            }))
+        : [];
+      const count = await importOwnerLedgerEntries(entries);
+      setLedgerScope('ALL');
+      setStatusMsg(`Restored ${count} owner income entries into permanent cloud storage.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to restore owner ledger JSON.');
     } finally {
       setBusy(false);
     }
@@ -218,7 +312,7 @@ export const OwnerAccountsView: React.FC = () => {
             Owner Accounts &amp; Profit Division (40% / 30% / 30%)
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            100% manual end-of-day income ledger — only the dates and amounts you add below are divided across all 3 owners.
+            Lifetime manual income ledger saved permanently in cloud storage across all dates &amp; devices.
           </p>
         </div>
 
@@ -243,7 +337,10 @@ export const OwnerAccountsView: React.FC = () => {
             <input
               type="month"
               value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
+              onChange={(e) => {
+                setSelectedMonth(e.target.value);
+                setLedgerScope('MONTH');
+              }}
               className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900"
             />
           </label>
@@ -262,10 +359,11 @@ export const OwnerAccountsView: React.FC = () => {
         </div>
       )}
 
-      {/* 3 Owner Profile Cards */}
+      {/* 3 Owner Profile Cards (Daily + Monthly + Lifetime Total) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {dailyShares.map((dShare, idx) => {
           const mShare = monthlyShares[idx];
+          const lShare = lifetimeShares[idx];
           const isLead = dShare.owner.sharePercent === 40;
           return (
             <div
@@ -300,7 +398,7 @@ export const OwnerAccountsView: React.FC = () => {
                   <div className="text-[11px] text-slate-500 font-medium">
                     Daily ({selectedDate})
                   </div>
-                  <div className="font-mono text-xl font-extrabold text-slate-900 mt-1">
+                  <div className="font-mono text-lg font-extrabold text-slate-900 mt-1">
                     {formatBDT(dShare.amount)}
                   </div>
                 </div>
@@ -308,9 +406,17 @@ export const OwnerAccountsView: React.FC = () => {
                   <div className="text-[11px] text-slate-500 font-medium">
                     Monthly ({selectedMonth})
                   </div>
-                  <div className="font-mono text-xl font-extrabold theme-accent-text mt-1">
+                  <div className="font-mono text-lg font-extrabold theme-accent-text mt-1">
                     {formatBDT(mShare?.amount || 0)}
                   </div>
+                </div>
+                <div className="col-span-2 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-emerald-900">
+                    Lifetime Total ({lifetimeSummary.totalSavedDays} days)
+                  </span>
+                  <span className="font-mono text-base font-extrabold text-emerald-800">
+                    {formatBDT(lShare?.amount || 0)}
+                  </span>
                 </div>
               </div>
             </div>
@@ -331,7 +437,7 @@ export const OwnerAccountsView: React.FC = () => {
                 Add End-of-Day Income ({selectedDate})
               </h3>
               <p className="text-xs text-slate-500">
-                Enter your final daily total manually at the end of the day or for any past date. Nothing is auto-added.
+                Enter your final daily total manually at the end of the day or for any past date. Saved permanently across all updates.
                 {hasSavedManualEntry ? (
                   <span className="ml-2 text-emerald-700 font-semibold">
                     (Saved: {formatBDT(selectedDayManualTotal)})
@@ -343,17 +449,36 @@ export const OwnerAccountsView: React.FC = () => {
             </div>
           </div>
 
-          {hasSavedManualEntry && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleDeleteRow(selectedDate)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 disabled:opacity-50"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Remove Entry
-            </button>
-          )}
+          {hasSavedManualEntry &&
+            (confirmTopDelete ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleDeleteRow(selectedDate)}
+                  className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  Confirm Remove ({selectedDate})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmTopDelete(false)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmTopDelete(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Remove Entry
+              </button>
+            ))}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
@@ -434,34 +559,94 @@ export const OwnerAccountsView: React.FC = () => {
         </div>
       </form>
 
-      {/* Monthly Overview & Day-by-Day Table */}
+      {/* Lifetime & Monthly Overview & Day-by-Day Table */}
       <div className="theme-surface border theme-border rounded-xl overflow-hidden shadow-sm">
         <div className="px-5 py-4 border-b theme-border space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-2">
               <Wallet className="w-4 h-4 theme-accent-text" />
               <span className="font-display font-bold text-base text-slate-900">
-                Monthly Ledger Breakdown ({selectedMonth})
+                {ledgerScope === 'ALL'
+                  ? `Lifetime Saved Ledger Breakdown (All Months)`
+                  : `Monthly Ledger Breakdown (${selectedMonth})`}
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+            <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
               <span>
                 Entries:{' '}
                 <strong className="font-mono text-slate-800">
-                  {monthlySummary.dailyRows.length} day(s)
+                  {visibleRows.length} day(s)
                 </strong>
               </span>
               <span>
-                Monthly Total:{' '}
+                Total:{' '}
                 <strong className="font-mono text-sm theme-accent-text">
-                  {formatBDT(monthlySummary.monthlyTotalNet)}
+                  {formatBDT(visibleTotalNet)}
                 </strong>
               </span>
+              <button
+                type="button"
+                onClick={handleExportOwnerLedger}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Backup JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Restore JSON
+              </button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportOwnerLedger}
+                className="hidden"
+              />
             </div>
           </div>
 
-          {/* Direct End-of-Day Manual Daily Total Income Bar inside Monthly Ledger */}
+          {/* All Months & Lifetime Quick Switcher */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setLedgerScope('ALL')}
+              className={`px-3 py-1.5 rounded-lg font-semibold border transition-colors ${
+                ledgerScope === 'ALL'
+                  ? 'theme-accent-bg border-transparent shadow-sm'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              All Time ({lifetimeSummary.totalSavedDays}d • {formatBDT(lifetimeSummary.lifetimeTotalNet)})
+            </button>
+            {lifetimeSummary.months.map((m) => {
+              const active = ledgerScope === 'MONTH' && selectedMonth === m.monthKey;
+              return (
+                <button
+                  key={m.monthKey}
+                  type="button"
+                  onClick={() => {
+                    setSelectedMonth(m.monthKey);
+                    setLedgerScope('MONTH');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-mono font-semibold border transition-colors ${
+                    active
+                      ? 'theme-accent-bg border-transparent shadow-sm'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {m.monthKey} ({m.daysCount}d • {formatBDT(m.totalNet)})
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Direct End-of-Day Manual Daily Total Income Bar inside Ledger */}
           <form
             onSubmit={handleSaveLedgerEntry}
             className="theme-surface-alt border theme-border rounded-lg p-3 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end text-xs"
@@ -538,14 +723,16 @@ export const OwnerAccountsView: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {monthlySummary.dailyRows.length === 0 ? (
+              {visibleRows.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-500">
-                    No manual income added for {selectedMonth} yet. Use the date &amp; amount box above at the end of the day to add income.
+                    {ledgerScope === 'ALL'
+                      ? 'No manual income entries saved yet. Use the date & amount box above at the end of the day to save your first entry.'
+                      : `No manual income added for ${selectedMonth} yet. Click "All Time" above or add a date below.`}
                   </td>
                 </tr>
               ) : (
-                monthlySummary.dailyRows.map((row) => {
+                visibleRows.map((row) => {
                   const isEditingThisRow = editingRowDate === row.businessDate;
                   const liveFinal = isEditingThisRow
                     ? Math.max(0, Math.round(Number(rowTotalInput) || 0))
