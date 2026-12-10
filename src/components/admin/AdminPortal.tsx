@@ -8,9 +8,8 @@ import {
   Box,
   CalendarCheck,
   CalendarClock,
-  ChevronDown,
-  ChevronUp,
   Coffee,
+  ExternalLink,
   FileText,
   Gamepad2,
   Globe,
@@ -25,13 +24,14 @@ import {
   Shield,
   ShoppingCart,
   User,
+  UserPlus,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { useApp, useNowMs } from '../../context/AppContext';
 import { acknowledgeStationAlarm, extendStationSession } from '../../lib/firestoreService';
-import { SUPER_ADMIN_EMAIL } from '../../lib/firebase';
+import { FIREBASE_CONSOLE_PROVIDERS_URL, extractDisplayUsername } from '../../lib/firebase';
 import { THEME_DEFINITIONS, THEME_ORDER } from '../../lib/seedData';
 import { alarmAudio, getStationTimerState } from '../../lib/utils';
 import type { PermissionKey } from '../../types';
@@ -175,8 +175,8 @@ export const AdminPortal: React.FC = () => {
     staffProfile,
     authError,
     authBusy,
-    signInWithGoogle,
     loginWithEmailPassword,
+    setupInitialAdminAccount,
     signOutStaff,
     hasPermission,
     activeTheme,
@@ -194,29 +194,36 @@ export const AdminPortal: React.FC = () => {
   const [activeTab, setActiveTab] = useState<PermissionKey>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const [showEmailForm, setShowEmailForm] = useState(false);
-  const [emailInput, setEmailInput] = useState('');
+  const [authMode, setAuthMode] = useState<'LOGIN' | 'FIRST_SETUP'>('LOGIN');
+  const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [setupNameInput, setSetupNameInput] = useState('');
 
   const returnToWebsite = () => {
     window.location.hash = '';
     setIsAdminView(false);
   };
 
-  const handleGoogleLogin = async () => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     try {
-      await signInWithGoogle();
+      await loginWithEmailPassword({
+        username: usernameInput,
+        password: passwordInput,
+      });
+      setPasswordInput('');
     } catch {
       // Error surfaced cleanly via authError in context
     }
   };
 
-  const handleEmailLoginSubmit = async (e: React.FormEvent) => {
+  const handleInitialSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await loginWithEmailPassword({
-        username: emailInput,
+      await setupInitialAdminAccount({
+        username: usernameInput,
         password: passwordInput,
+        name: setupNameInput,
       });
       setPasswordInput('');
     } catch {
@@ -233,9 +240,12 @@ export const AdminPortal: React.FC = () => {
   }
 
   if (!staffProfile) {
+    const showProviderLink =
+      authError.includes('Email/Password') || authError.includes('Firebase Console');
+
     return (
       <div className="min-h-screen theme-canvas flex items-center justify-center p-6">
-        <div className="max-w-md w-full theme-surface border theme-border rounded-2xl p-8 space-y-6 shadow-xl">
+        <div className="max-w-md w-full theme-surface border theme-border rounded-2xl p-8 space-y-5 shadow-xl">
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-bold tracking-wider theme-accent-text uppercase">
@@ -259,96 +269,168 @@ export const AdminPortal: React.FC = () => {
               </div>
             </div>
             <h1 className="font-display font-bold text-2xl text-slate-900">
-              Staff & Admin Portal Login
+              Admin & POS Staff Login
             </h1>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Sign in with your authorized Google account so active stations, POS sales, and ledgers sync live across Desktop and Mobile.
+              Sign in strictly with your authorized <span className="font-semibold text-slate-800">Staff Username & Password</span>. Customer Google/Gmail accounts cannot access Admin or POS.
             </p>
           </div>
 
+          <div className="grid grid-cols-2 gap-1.5 bg-slate-100 border border-slate-200 rounded-xl p-1">
+            <button
+              type="button"
+              onClick={() => setAuthMode('LOGIN')}
+              className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                authMode === 'LOGIN'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Staff Login
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthMode('FIRST_SETUP')}
+              className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                authMode === 'FIRST_SETUP'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              First-Time Setup
+            </button>
+          </div>
+
           {authError && (
-            <div className="bg-red-50 border border-red-300 rounded-lg p-3 text-xs text-red-700 leading-relaxed break-words">
-              {authError}
+            <div className="bg-red-50 border border-red-300 rounded-lg p-3 space-y-2 text-xs text-red-700 leading-relaxed break-words">
+              <div>{authError}</div>
+              {showProviderLink && (
+                <a
+                  href={FIREBASE_CONSOLE_PROVIDERS_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-red-600 hover:bg-red-700 text-white font-semibold"
+                >
+                  Open Firebase Sign-In Providers
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </div>
           )}
 
-          <div className="space-y-3">
-            <button
-              type="button"
-              onClick={handleGoogleLogin}
-              disabled={authBusy}
-              className="w-full inline-flex items-center justify-center gap-2.5 py-3 px-4 rounded-lg theme-accent-bg disabled:opacity-50 text-sm font-semibold transition-colors shadow-sm"
-            >
-              <Shield className="w-4 h-4" />
-              {authBusy ? 'Signing In...' : 'Sign in with Google'}
-            </button>
-            <div className="text-[11px] text-slate-500 text-center leading-relaxed">
-              Owner account (<span className="font-mono text-slate-700">{SUPER_ADMIN_EMAIL}</span>) and authorized staff emails connect directly to your shared cloud database.
-            </div>
-          </div>
-
-          <div className="border-t border-slate-200 pt-3">
-            <button
-              type="button"
-              onClick={() => setShowEmailForm((v) => !v)}
-              className="w-full inline-flex items-center justify-between text-xs font-medium text-slate-500 hover:text-slate-800 py-1"
-            >
-              <span>Use Staff Email & Password Instead</span>
-              {showEmailForm ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            {showEmailForm && (
-              <form onSubmit={handleEmailLoginSubmit} className="space-y-3 mt-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Staff Email
-                  </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="email"
-                      required
-                      autoComplete="username"
-                      value={emailInput}
-                      onChange={(e) => setEmailInput(e.target.value)}
-                      placeholder="staff@gmail.com"
-                      className="w-full pl-10 pr-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
-                    />
-                  </div>
+          {authMode === 'LOGIN' ? (
+            <form onSubmit={handleLoginSubmit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Admin / Staff Username
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    autoComplete="username"
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    placeholder="e.g., wazed or cashier1"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
+                  />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Password
-                  </label>
-                  <div className="relative">
-                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      autoComplete="current-password"
-                      value={passwordInput}
-                      onChange={(e) => setPasswordInput(e.target.value)}
-                      placeholder="Enter password"
-                      className="w-full pl-10 pr-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
-                    />
-                  </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Password
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="current-password"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Enter staff password"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
+                  />
                 </div>
-                <button
-                  type="submit"
-                  disabled={authBusy}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-50 text-xs font-semibold"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Sign In with Email & Password
-                </button>
-              </form>
-            )}
-          </div>
+              </div>
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg theme-accent-bg disabled:opacity-50 text-sm font-semibold transition-colors shadow-sm"
+              >
+                <Shield className="w-4 h-4" />
+                {authBusy ? 'Verifying...' : 'Sign In to Admin & POS'}
+              </button>
+              <div className="text-[11px] text-slate-500 text-center leading-relaxed">
+                New lounge setup? Switch to <button type="button" onClick={() => setAuthMode('FIRST_SETUP')} className="font-semibold theme-accent-text hover:underline">First-Time Setup</button> to create your Owner Username & Password.
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleInitialSetupSubmit} className="space-y-3.5">
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-[11px] text-amber-900 leading-relaxed">
+                One-time Owner setup: choose a private Admin Username and Password (works only before an Owner account is created). After this, create Cashier & Manager logins inside <span className="font-semibold">Staff Management</span>.
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Owner Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={setupNameInput}
+                  onChange={(e) => setSetupNameInput(e.target.value)}
+                  placeholder="e.g., Abdul Wazed"
+                  className="w-full px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Owner Username (No Gmail)
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    placeholder="e.g., owner_wazed"
+                    className="w-full pl-10 pr-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Owner Password (min 6 chars)
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Create strong password"
+                    className="w-full pl-10 pr-3.5 py-2 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg theme-accent-bg disabled:opacity-50 text-sm font-semibold transition-colors shadow-sm"
+              >
+                <UserPlus className="w-4 h-4" />
+                {authBusy ? 'Creating Owner Account...' : 'Create Owner Account & Enter POS'}
+              </button>
+            </form>
+          )}
 
           <button
             type="button"
@@ -479,7 +561,9 @@ export const AdminPortal: React.FC = () => {
 
             <div className="hidden sm:block text-right">
               <div className="text-xs font-semibold text-slate-900">{staffProfile.name}</div>
-              <div className="text-[11px] text-slate-500">{staffProfile.email}</div>
+              <div className="text-[11px] font-mono text-slate-500">
+                @{extractDisplayUsername(staffProfile.email)}
+              </div>
             </div>
             {hasPermission('pos') && effectiveTab !== 'pos' && (
               <button

@@ -1,4 +1,9 @@
-import type { User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  type User,
+} from 'firebase/auth';
 import {
   Timestamp,
   collection,
@@ -31,11 +36,17 @@ import {
   ROLE_DEFAULT_PERMISSIONS,
 } from './defaults';
 import {
+  FIREBASE_CONSOLE_PROVIDERS_URL,
   OperationType,
-  SUPER_ADMIN_EMAIL,
   auth,
+  createSecondaryStaffProvisioningApp,
   db,
+  extractDisplayUsername,
   handleFirestoreError,
+  handleMemberFirestoreError,
+  memberAuth,
+  memberDb,
+  toStaffAuthEmail,
 } from './firebase';
 import {
   calculateBillableGamingCharge,
@@ -135,9 +146,11 @@ function sanitizePhone(raw?: string): string {
 }
 
 function requireStaffAuthEmail(): string {
-  const email = auth.currentUser?.email?.trim().toLowerCase();
-  if (!email) {
-    throw new Error('Staff authentication required. Please sign in with your Google account.');
+  const user = auth.currentUser;
+  const email = user?.email?.trim().toLowerCase();
+  const hasPasswordProvider = user?.providerData?.some((p) => p.providerId === 'password');
+  if (!user || !email || !hasPasswordProvider) {
+    throw new Error('Staff Username & Password login is required.');
   }
   return email;
 }
@@ -262,12 +275,21 @@ export async function logActivity(
 }
 
 export async function resolveStaffProfileFromAuth(firebaseUser: User): Promise<StaffMember> {
+  const hasPasswordProvider = firebaseUser.providerData?.some(
+    (provider) => provider.providerId === 'password'
+  );
+  if (!hasPasswordProvider) {
+    throw new Error(
+      'Admin/POS login only allows Staff Username & Password. Google/Gmail sign-in is disabled for Admin.'
+    );
+  }
+
   const emailLower = firebaseUser.email?.trim().toLowerCase() || '';
   if (!emailLower) {
-    throw new Error('Signed-in account does not provide an email address.');
+    throw new Error('Signed-in staff account does not have a valid username identifier.');
   }
-  const staffRef = doc(db, 'staff', emailLower);
 
+  const staffRef = doc(db, 'staff', emailLower);
   let snap;
   try {
     snap = await getDoc(staffRef);
@@ -275,47 +297,10 @@ export async function resolveStaffProfileFromAuth(firebaseUser: User): Promise<S
     handleFirestoreError(err, OperationType.GET, `staff/${emailLower}`);
   }
 
-  if (emailLower === SUPER_ADMIN_EMAIL && firebaseUser.emailVerified) {
-    if (!snap.exists()) {
-      const superAdminDoc = {
-        email: emailLower,
-        username: emailLower.split('@')[0],
-        authUid: firebaseUser.uid,
-        name: (firebaseUser.displayName || 'Owner / Super Admin').slice(0, 100),
-        role: 'SUPER_ADMIN' as StaffRole,
-        permissions: [...ALL_PERMISSIONS],
-        isActive: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      try {
-        await setDoc(staffRef, superAdminDoc);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `staff/${emailLower}`);
-      }
-      return {
-        id: emailLower,
-        email: emailLower,
-        username: emailLower.split('@')[0],
-        authUid: firebaseUser.uid,
-        name: superAdminDoc.name,
-        role: 'SUPER_ADMIN',
-        permissions: [...ALL_PERMISSIONS],
-        isActive: true,
-      };
-    }
-    const existing = normalizeDoc<StaffMember>(snap.id, snap.data());
-    return {
-      ...existing,
-      role: 'SUPER_ADMIN',
-      permissions: [...ALL_PERMISSIONS],
-      isActive: true,
-    };
-  }
-
   if (!snap.exists()) {
+    const displayName = extractDisplayUsername(emailLower);
     throw new Error(
-      `Access denied: "${emailLower}" is not authorized in Staff Management. Ask the Super Admin (${SUPER_ADMIN_EMAIL}) to add your email.`
+      `Access denied: username "${displayName}" is not authorized in Staff Management. Ask the Owner/Admin to create this account.`
     );
   }
 
@@ -323,7 +308,98 @@ export async function resolveStaffProfileFromAuth(firebaseUser: User): Promise<S
   if (!profile.isActive) {
     throw new Error('Your staff account is currently suspended. Contact the Super Admin.');
   }
+  if (!profile.authUid || profile.authUid !== firebaseUser.uid) {
+    throw new Error(
+      'Staff account credentials do not match this login ID. Ask the Super Admin to re-verify your username.'
+    );
+  }
   return profile;
+}
+
+export async function claimFirstAdminWithUsernamePassword(params: {
+  username: string;
+  password: string;
+  name: string;
+}): Promise<StaffMember> {
+  const staffEmail = toStaffAuthEmail(params.username);
+  if (!staffEmail) {
+    throw new Error(
+      'Enter a valid Admin Username (letters/numbers only, min 2 characters — do NOT enter a Gmail address).'
+    );
+  }
+  const password = params.password || '';
+  if (password.length < 6) {
+    throw new Error('Admin password must be at least 6 characters.');
+  }
+  const cleanName = (params.name || '').trim().slice(0, 100) || extractDisplayUsername(staffEmail);
+  const displayUsername = extractDisplayUsername(staffEmail);
+
+  let firebaseUser: User;
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, staffEmail, password);
+    firebaseUser = cred.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        `Email/Password sign-in is currently disabled in Firebase Console (${FIREBASE_CONSOLE_PROVIDERS_URL}). Please enable Email/Password once and try again.`
+      );
+    }
+    if (code === 'auth/email-already-in-use') {
+      try {
+        const existingCred = await signInWithEmailAndPassword(auth, staffEmail, password);
+        firebaseUser = existingCred.user;
+      } catch {
+        throw new Error(
+          `Username "${displayUsername}" is already registered. Use another username or sign in via Staff Login.`
+        );
+      }
+    } else {
+      throw err instanceof Error ? err : new Error('Failed to create Admin account.');
+    }
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'staff_bootstrap', 'claimed'), {
+      ownerUid: firebaseUser.uid,
+      ownerEmail: staffEmail,
+      ownerUsername: displayUsername,
+      claimedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'staff', staffEmail), {
+      email: staffEmail,
+      username: displayUsername,
+      authUid: firebaseUser.uid,
+      name: cleanName,
+      role: 'SUPER_ADMIN',
+      permissions: [...ALL_PERMISSIONS],
+      isActive: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    await firebaseSignOut(auth).catch(() => {});
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('insufficient')) {
+      throw new Error(
+        'Owner Admin account has already been set up! Please switch to Staff Login and sign in with your Username & Password.'
+      );
+    }
+    handleFirestoreError(err, OperationType.WRITE, 'staff_bootstrap/claimed');
+  }
+
+  return {
+    id: staffEmail,
+    email: staffEmail,
+    username: displayUsername,
+    authUid: firebaseUser.uid,
+    name: cleanName,
+    role: 'SUPER_ADMIN',
+    permissions: [...ALL_PERMISSIONS],
+    isActive: true,
+  };
 }
 
 /**
@@ -3212,11 +3288,14 @@ export async function saveStaffMember(
   _actorRole: StaffRole
 ): Promise<void> {
   const actorEmail = requireStaffAuthEmail();
-  const cleanEmail = (staff.email || '').trim().toLowerCase();
-  if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 128) {
-    throw new Error('Please enter a valid Google email address (e.g., staff@gmail.com).');
+  const cleanEmail = toStaffAuthEmail(staff.username || staff.email || '');
+  if (!cleanEmail || cleanEmail.length > 128) {
+    throw new Error(
+      'Enter a valid Staff Username (min 2 characters, letters/numbers only — do NOT use a Gmail address).'
+    );
   }
-  const cleanName = (staff.name || '').trim().slice(0, 100) || cleanEmail.split('@')[0];
+  const displayUsername = extractDisplayUsername(cleanEmail);
+  const cleanName = (staff.name || '').trim().slice(0, 100) || displayUsername;
   const role: StaffRole =
     staff.role === 'SUPER_ADMIN' || staff.role === 'MANAGER' ? staff.role : 'CASHIER';
   const permissions =
@@ -3234,10 +3313,56 @@ export async function saveStaffMember(
       ? normalizeDoc<StaffMember>(existingSnap.id, existingSnap.data())
       : undefined;
 
+    let authUid = existingData?.authUid || '';
+    const rawPassword = (staff.password || '').trim();
+
+    if (rawPassword.length > 0) {
+      if (rawPassword.length < 6) {
+        throw new DomainError('Staff password must be at least 6 characters.');
+      }
+      const { tempAuth, cleanup } = createSecondaryStaffProvisioningApp();
+      try {
+        try {
+          const cred = await createUserWithEmailAndPassword(tempAuth, cleanEmail, rawPassword);
+          authUid = cred.user.uid;
+        } catch (authErr) {
+          const code = (authErr as { code?: string })?.code || '';
+          if (code === 'auth/operation-not-allowed') {
+            throw new DomainError(
+              `Email/Password sign-in is disabled in Firebase Console (${FIREBASE_CONSOLE_PROVIDERS_URL}). Enable Email/Password first.`
+            );
+          }
+          if (code === 'auth/email-already-in-use') {
+            try {
+              const existingCred = await signInWithEmailAndPassword(
+                tempAuth,
+                cleanEmail,
+                rawPassword
+              );
+              authUid = existingCred.user.uid;
+            } catch {
+              throw new DomainError(
+                `Username "${displayUsername}" already exists with a different password. Enter its existing password or pick a new username (e.g. ${displayUsername}2).`
+              );
+            }
+          } else {
+            throw authErr;
+          }
+        }
+      } finally {
+        await firebaseSignOut(tempAuth).catch(() => {});
+        await cleanup();
+      }
+    }
+
+    if (!authUid) {
+      throw new DomainError('Please enter a password (min 6 characters) for this new staff user.');
+    }
+
     const payload = cleanForFirestore({
       email: cleanEmail,
-      username: cleanEmail.split('@')[0].slice(0, 64),
-      ...(existingData?.authUid ? { authUid: existingData.authUid } : {}),
+      username: displayUsername.slice(0, 64),
+      authUid,
       name: cleanName,
       role,
       permissions,
@@ -3252,7 +3377,7 @@ export async function saveStaffMember(
       await setDoc(staffRef, payload);
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `staff/${cleanEmail}`);
+    rethrowDomainOrFirestoreError(err, OperationType.WRITE, `staff/${cleanEmail}`);
   }
   await logActivity(
     actorEmail,
@@ -3260,7 +3385,7 @@ export async function saveStaffMember(
     'SAVE_STAFF',
     'staff',
     cleanEmail,
-    `Saved staff account ${cleanEmail} (${role})`
+    `Saved staff account ${displayUsername} (${role})`
   );
 }
 
@@ -3271,8 +3396,8 @@ export async function deleteStaffMember(
 ): Promise<void> {
   const actorEmail = requireStaffAuthEmail();
   const cleanEmail = staffEmail.trim().toLowerCase();
-  if (cleanEmail === SUPER_ADMIN_EMAIL || cleanEmail === actorEmail) {
-    throw new Error('Cannot remove the active Super Admin account.');
+  if (cleanEmail === actorEmail) {
+    throw new Error('Cannot remove the currently logged-in Super Admin account.');
   }
   try {
     await deleteDoc(doc(db, 'staff', cleanEmail));
@@ -3285,7 +3410,7 @@ export async function deleteStaffMember(
     'DELETE_STAFF',
     'staff',
     cleanEmail,
-    `Removed staff account ${cleanEmail}`
+    `Removed staff account ${extractDisplayUsername(cleanEmail)}`
   );
 }
 
@@ -3309,7 +3434,7 @@ export function subscribeMemberSessionData(
   const unsubs: Unsubscribe[] = [];
   const safeError = (op: OperationType, path: string) => (err: unknown) => {
     try {
-      handleFirestoreError(err, op, path);
+      handleMemberFirestoreError(err, op, path);
     } catch (wrapped) {
       handlers.onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
     }
@@ -3317,7 +3442,7 @@ export function subscribeMemberSessionData(
 
   unsubs.push(
     onSnapshot(
-      doc(db, 'members', uid),
+      doc(memberDb, 'members', uid),
       (snap) => {
         if (snap.exists()) {
           handlers.onMemberProfile(normalizeDoc<Member>(snap.id, snap.data()));
@@ -3331,7 +3456,7 @@ export function subscribeMemberSessionData(
 
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'member_requests'), where('memberUid', '==', uid), limit(30)),
+      query(collection(memberDb, 'member_requests'), where('memberUid', '==', uid), limit(30)),
       (snap) => {
         const rows = snap.docs
           .map((d) => normalizeDoc<MemberPlayRequest>(d.id, d.data()))
@@ -3344,7 +3469,7 @@ export function subscribeMemberSessionData(
 
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'member_hour_txs'), where('memberUid', '==', uid), limit(50)),
+      query(collection(memberDb, 'member_hour_txs'), where('memberUid', '==', uid), limit(50)),
       (snap) => {
         const rows = snap.docs
           .map((d) => normalizeDoc<MemberHourTx>(d.id, d.data()))
@@ -3428,7 +3553,7 @@ export async function saveMemberProfile(params: {
   phone: string;
   photoUrl?: string;
 }): Promise<Member> {
-  const user = auth.currentUser;
+  const user = memberAuth.currentUser;
   if (!user || !user.email) {
     throw new Error('Please sign in with Google first.');
   }
@@ -3445,7 +3570,7 @@ export async function saveMemberProfile(params: {
     throw new Error('Profile photo is too large (max 600 KB). Please select another photo.');
   }
 
-  const memberRef = doc(db, 'members', user.uid);
+  const memberRef = doc(memberDb, 'members', user.uid);
   const nowMs = Date.now();
   const emailLower = user.email.trim().toLowerCase();
 
@@ -3495,7 +3620,7 @@ export async function saveMemberProfile(params: {
     await setDoc(memberRef, cleanForFirestore(created as unknown as Record<string, unknown>));
     return created;
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `members/${user.uid}`);
+    handleMemberFirestoreError(err, OperationType.WRITE, `members/${user.uid}`);
   }
 }
 
@@ -3504,7 +3629,7 @@ export async function redeemMemberPin(rawPinCode: string): Promise<{
   newRemainingMinutes: number;
   pinCode: string;
 }> {
-  const user = auth.currentUser;
+  const user = memberAuth.currentUser;
   if (!user || !user.email) {
     throw new Error('Please sign in with Google to redeem your Hour PIN.');
   }
@@ -3513,13 +3638,13 @@ export async function redeemMemberPin(rawPinCode: string): Promise<{
     throw new Error('Please enter a valid Hour PIN code.');
   }
 
-  const memberRef = doc(db, 'members', user.uid);
-  const pinRef = doc(db, 'member_pins', pinCode);
+  const memberRef = doc(memberDb, 'members', user.uid);
+  const pinRef = doc(memberDb, 'member_pins', pinCode);
   let minutesAdded = 0;
   let newRemainingMinutes = 0;
 
   try {
-    await runTransaction(db, async (tx) => {
+    await runTransaction(memberDb, async (tx) => {
       // All reads first
       const memberSnap = await tx.get(memberRef);
       const pinSnap = await tx.get(pinRef);
@@ -3569,7 +3694,7 @@ export async function redeemMemberPin(rawPinCode: string): Promise<{
       });
 
       const txId = generateId('mtx');
-      tx.set(doc(db, 'member_hour_txs', txId), {
+      tx.set(doc(memberDb, 'member_hour_txs', txId), {
         memberUid: user.uid,
         memberName: member.name.slice(0, 100),
         memberPhone: member.phone.slice(0, 30),
@@ -3584,7 +3709,10 @@ export async function redeemMemberPin(rawPinCode: string): Promise<{
       });
     });
   } catch (err) {
-    rethrowDomainOrFirestoreError(err, OperationType.WRITE, `member_pins/${pinCode}/redeem`);
+    if (err instanceof DomainError) {
+      throw err;
+    }
+    handleMemberFirestoreError(err, OperationType.WRITE, `member_pins/${pinCode}/redeem`);
   }
 
   return { minutesAdded, newRemainingMinutes, pinCode };
@@ -3597,7 +3725,7 @@ export async function submitMemberPlayRequest(params: {
   preferredStationId?: string;
   note?: string;
 }): Promise<MemberPlayRequest> {
-  const user = auth.currentUser;
+  const user = memberAuth.currentUser;
   if (!user || user.uid !== params.member.uid) {
     throw new Error('Please sign in with Google first.');
   }
@@ -3635,26 +3763,26 @@ export async function submitMemberPlayRequest(params: {
   };
 
   try {
-    await setDoc(doc(db, 'member_requests', reqId), cleanForFirestore(payload));
+    await setDoc(doc(memberDb, 'member_requests', reqId), cleanForFirestore(payload));
     return {
       ...(payload as unknown as MemberPlayRequest),
       id: reqId,
     };
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `member_requests/${reqId}`);
+    handleMemberFirestoreError(err, OperationType.CREATE, `member_requests/${reqId}`);
   }
 }
 
 export async function cancelMemberPlayRequest(requestId: string): Promise<void> {
-  const user = auth.currentUser;
+  const user = memberAuth.currentUser;
   if (!user) throw new Error('Sign in required.');
   try {
-    await updateDoc(doc(db, 'member_requests', requestId), {
+    await updateDoc(doc(memberDb, 'member_requests', requestId), {
       status: 'CANCELLED',
       updatedAt: Date.now(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `member_requests/${requestId}`);
+    handleMemberFirestoreError(err, OperationType.UPDATE, `member_requests/${requestId}`);
   }
 }
 

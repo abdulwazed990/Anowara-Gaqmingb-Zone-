@@ -1,30 +1,60 @@
-import { initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth } from 'firebase/auth';
+import { deleteApp, initializeApp } from 'firebase/app';
+import { GoogleAuthProvider, getAuth, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+// Primary Firebase instance strictly for Public Storefront & Staff/Admin Username-Password Auth
 const app = initializeApp(firebaseConfig);
-
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+// Isolated Firebase instance strictly for Customer Membership Google Sign-In
+// Prevents Customer Gmail logins from ever touching or authenticating the Admin/POS session.
+const memberApp = initializeApp(firebaseConfig, 'member-portal');
+export const memberDb = getFirestore(memberApp, firebaseConfig.firestoreDatabaseId);
+export const memberAuth = getAuth(memberApp);
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const SUPER_ADMIN_EMAIL = 'mohammadabdulwazed1@gmail.com';
+export const STAFF_AUTH_DOMAIN = 'staff.anowaragaming.local';
 export const FIREBASE_CONSOLE_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
+export function createSecondaryStaffProvisioningApp() {
+  const appName = `staff-provision-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const tempApp = initializeApp(firebaseConfig, appName);
+  return {
+    tempApp,
+    tempAuth: getAuth(tempApp),
+    cleanup: async () => {
+      try {
+        await deleteApp(tempApp);
+      } catch {
+        // Ignore cleanup failures
+      }
+    },
+  };
+}
+
 export function toStaffAuthEmail(usernameOrEmail: string): string {
-  const clean = usernameOrEmail.trim().toLowerCase().replace(/[^a-z0-9_.+@-]/g, '');
-  if (!clean) return '';
-  if (clean.includes('@')) return clean;
-  return `${clean}@staff.anowaragaming.local`;
+  const raw = usernameOrEmail.trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.includes('@')) {
+    if (raw.endsWith(`@${STAFF_AUTH_DOMAIN}`)) {
+      const handle = raw.slice(0, -(STAFF_AUTH_DOMAIN.length + 1)).replace(/[^a-z0-9_.-]/g, '');
+      return handle.length >= 2 ? `${handle}@${STAFF_AUTH_DOMAIN}` : '';
+    }
+    return '';
+  }
+  const clean = raw.replace(/[^a-z0-9_.-]/g, '');
+  if (clean.length < 2) return '';
+  return `${clean}@${STAFF_AUTH_DOMAIN}`;
 }
 
 export function extractDisplayUsername(usernameOrEmail: string): string {
   const clean = (usernameOrEmail || '').trim().toLowerCase();
-  if (clean.endsWith('@staff.anowaragaming.local')) {
-    return clean.replace('@staff.anowaragaming.local', '');
+  if (clean.endsWith(`@${STAFF_AUTH_DOMAIN}`)) {
+    return clean.slice(0, -(STAFF_AUTH_DOMAIN.length + 1));
   }
   return clean;
 }
@@ -55,21 +85,23 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(
+function throwStructuredFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  path: string | null,
+  authInstance: Auth
 ): never {
+  const user = authInstance.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: user?.uid,
+      email: user?.email,
+      emailVerified: user?.emailVerified,
+      isAnonymous: user?.isAnonymous,
+      tenantId: user?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        user?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -79,6 +111,22 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  throwStructuredFirestoreError(error, operationType, path, auth);
+}
+
+export function handleMemberFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  throwStructuredFirestoreError(error, operationType, path, memberAuth);
 }
 
 export async function testConnection(): Promise<void> {

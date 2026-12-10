@@ -42,9 +42,11 @@ import {
   FIREBASE_CONSOLE_PROVIDERS_URL,
   auth,
   googleProvider,
+  memberAuth,
   toStaffAuthEmail,
 } from '../lib/firebase';
 import {
+  claimFirstAdminWithUsernamePassword,
   initializeStoreDefaultsIfEmpty,
   releaseExpiredStationSession,
   resolveStaffProfileFromAuth,
@@ -95,8 +97,12 @@ interface AppContextValue {
   staffProfile: StaffMember | null;
   authError: string;
   authBusy: boolean;
-  signInWithGoogle: () => Promise<void>;
   loginWithEmailPassword: (params: { username: string; password: string }) => Promise<void>;
+  setupInitialAdminAccount: (params: {
+    username: string;
+    password: string;
+    name: string;
+  }) => Promise<void>;
   signOutStaff: () => Promise<void>;
   hasPermission: (perm: PermissionKey) => boolean;
   refreshState: () => Promise<void>;
@@ -145,11 +151,12 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [authReady, setAuthReady] = useState(false);
-  const [authUser, setAuthUser] = useState<User | null>(null);
   const [staffProfile, setStaffProfile] = useState<StaffMember | null>(null);
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
+  const [memberAuthReady, setMemberAuthReady] = useState(false);
+  const [memberAuthUser, setMemberAuthUser] = useState<User | null>(null);
   const [memberProfile, setMemberProfile] = useState<Member | null>(null);
   const [memberPlayRequests, setMemberPlayRequests] = useState<MemberPlayRequest[]>([]);
   const [memberHourTxs, setMemberHourTxs] = useState<MemberHourTx[]>([]);
@@ -261,12 +268,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return unsubscribe;
   }, []);
 
-  // Persistent Firebase Auth state listener across Desktop & Mobile (handles both Staff & Member Google sessions)
+  // Admin & Staff Auth state listener (Strictly Username & Password only — rejects Google/Gmail sessions)
   useEffect(() => {
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!active) return;
-      setAuthUser(firebaseUser);
 
       if (!firebaseUser) {
         setStaffProfile(null);
@@ -282,9 +288,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setMemberPins([]);
         setAllMemberPlayRequests([]);
         setAllMemberHourTxs([]);
-        setMemberProfile(null);
-        setMemberPlayRequests([]);
-        setMemberHourTxs([]);
+        setAuthReady(true);
+        return;
+      }
+
+      const isPasswordSession = firebaseUser.providerData?.some(
+        (p) => p.providerId === 'password'
+      );
+      if (!isPasswordSession) {
+        await signOut(auth).catch(() => {});
+        if (!active) return;
+        setStaffProfile(null);
+        setAuthError('');
         setAuthReady(true);
         return;
       }
@@ -316,15 +331,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
+  // Isolated Customer Membership Google Auth listener (member-portal secondary Firebase app)
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(memberAuth, (firebaseUser) => {
+      if (!active) return;
+      setMemberAuthUser(firebaseUser);
+      if (!firebaseUser) {
+        setMemberProfile(null);
+        setMemberPlayRequests([]);
+        setMemberHourTxs([]);
+      }
+      setMemberAuthReady(true);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
   // Live Firestore subscription for signed-in Customer Member account
   useEffect(() => {
-    if (!authReady || !authUser) {
+    if (!memberAuthReady || !memberAuthUser) {
       setMemberProfile(null);
       setMemberPlayRequests([]);
       setMemberHourTxs([]);
       return;
     }
-    const unsubscribe = subscribeMemberSessionData(authUser.uid, {
+    const unsubscribe = subscribeMemberSessionData(memberAuthUser.uid, {
       onMemberProfile: setMemberProfile,
       onMemberRequests: setMemberPlayRequests,
       onMemberHourTxs: setMemberHourTxs,
@@ -333,7 +367,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     });
     return unsubscribe;
-  }, [authReady, authUser]);
+  }, [memberAuthReady, memberAuthUser]);
 
   // Live Firestore subscription for staff/admin operational + membership collections
   useEffect(() => {
@@ -398,37 +432,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.clearInterval(timer);
   }, [authReady, staffProfile, stations]);
 
-  const signInWithGoogle = useCallback(async () => {
-    setAuthError('');
-    setAuthBusy(true);
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      const profile = await resolveStaffProfileFromAuth(cred.user);
-      await initializeStoreDefaultsIfEmpty(profile);
-      setStaffProfile(profile);
-      setAuthReady(true);
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      let msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      if (code === 'auth/popup-closed-by-user') {
-        msg = 'Google sign-in popup was closed before completing sign-in.';
-      } else if (code === 'auth/popup-blocked') {
-        msg = 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
-      }
-      setAuthError(msg);
-      throw err;
-    } finally {
-      setAuthBusy(false);
-    }
-  }, []);
-
   const signInMemberWithGoogle = useCallback(async () => {
     setMemberAuthError('');
     setMemberAuthBusy(true);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      setAuthUser(cred.user);
-      setAuthReady(true);
+      const cred = await signInWithPopup(memberAuth, googleProvider);
+      setMemberAuthUser(cred.user);
+      setMemberAuthReady(true);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       let msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
@@ -449,9 +459,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthError('');
       setAuthBusy(true);
       try {
-        const email = toStaffAuthEmail(params.username);
+        const rawInput = params.username.trim();
+        if (rawInput.includes('@') && !rawInput.toLowerCase().endsWith('@staff.anowaragaming.local')) {
+          throw new Error(
+            'Admin/POS login requires a Staff Username (e.g., wazed), NOT a Gmail address.'
+          );
+        }
+        const email = toStaffAuthEmail(rawInput);
         if (!email || !params.password) {
-          throw new Error('Staff email and password are required.');
+          throw new Error('Staff username and password are required.');
         }
         const cred = await signInWithEmailAndPassword(auth, email, params.password);
         const profile = await resolveStaffProfileFromAuth(cred.user);
@@ -462,14 +478,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const code = (err as { code?: string })?.code || '';
         let msg = err instanceof Error ? err.message : 'Sign-in failed.';
         if (code === 'auth/operation-not-allowed') {
-          msg = `Email/Password sign-in is not enabled in Firebase Console (${FIREBASE_CONSOLE_PROVIDERS_URL}). Please use "Sign in with Google" above.`;
+          msg = `Email/Password sign-in is not enabled yet in Firebase Console (${FIREBASE_CONSOLE_PROVIDERS_URL}). Enable "Email/Password" under Sign-in method first.`;
         } else if (
           code === 'auth/invalid-credential' ||
           code === 'auth/wrong-password' ||
           code === 'auth/user-not-found'
         ) {
-          msg = 'Incorrect email or password, or please sign in with Google above.';
+          msg = 'Incorrect staff username or password.';
         }
+        setAuthError(msg);
+        throw err;
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    []
+  );
+
+  const setupInitialAdminAccount = useCallback(
+    async (params: { username: string; password: string; name: string }) => {
+      setAuthError('');
+      setAuthBusy(true);
+      try {
+        const profile = await claimFirstAdminWithUsernamePassword(params);
+        await initializeStoreDefaultsIfEmpty(profile);
+        setStaffProfile(profile);
+        setAuthReady(true);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to create Owner Admin account.';
         setAuthError(msg);
         throw err;
       } finally {
@@ -486,17 +522,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Clear client state even if offline
     }
     setStaffProfile(null);
-    setAuthUser(null);
     setAuthError('');
   }, []);
 
   const signOutMember = useCallback(async () => {
     try {
-      await signOut(auth);
+      await signOut(memberAuth);
     } catch {
       // Clear client state even if offline
     }
-    setAuthUser(null);
+    setMemberAuthUser(null);
     setMemberProfile(null);
     setMemberPlayRequests([]);
     setMemberHourTxs([]);
@@ -522,12 +557,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       staffProfile,
       authError,
       authBusy,
-      signInWithGoogle,
       loginWithEmailPassword,
+      setupInitialAdminAccount,
       signOutStaff,
       hasPermission,
       refreshState,
-      memberAuthUser: authUser,
+      memberAuthUser,
       memberProfile,
       memberPlayRequests,
       memberHourTxs,
@@ -564,12 +599,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       staffProfile,
       authError,
       authBusy,
-      signInWithGoogle,
       loginWithEmailPassword,
+      setupInitialAdminAccount,
       signOutStaff,
       hasPermission,
       refreshState,
-      authUser,
+      memberAuthUser,
       memberProfile,
       memberPlayRequests,
       memberHourTxs,

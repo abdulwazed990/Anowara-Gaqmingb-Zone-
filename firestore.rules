@@ -39,34 +39,28 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/staff/$(userEmailLower())).data;
     }
 
+    function isPasswordStaffAuth() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
     function isUidOrVerifiedStaff() {
-      return isSignedIn() && (
-        (request.auth.token.email_verified == true && userEmailLower() == 'mohammadabdulwazed1@gmail.com') ||
-        (staffDocExists() &&
-         staffDoc().isActive == true &&
-         (request.auth.token.email_verified == true || ('authUid' in staffDoc() && staffDoc().authUid == request.auth.uid)))
-      );
+      return isPasswordStaffAuth() &&
+             staffDocExists() &&
+             staffDoc().isActive == true &&
+             'authUid' in staffDoc() &&
+             staffDoc().authUid == request.auth.uid;
     }
 
     function isSuperAdmin() {
-      return isUidOrVerifiedStaff() && (
-        (request.auth.token.email_verified == true && userEmailLower() == 'mohammadabdulwazed1@gmail.com') ||
-        (staffDocExists() && staffDoc().role == 'SUPER_ADMIN')
-      );
+      return isUidOrVerifiedStaff() && staffDoc().role == 'SUPER_ADMIN';
     }
 
     function isStaff() {
-      return isUidOrVerifiedStaff() && (
-        (request.auth.token.email_verified == true && userEmailLower() == 'mohammadabdulwazed1@gmail.com') ||
-        (staffDocExists() && staffDoc().role in ['SUPER_ADMIN', 'MANAGER', 'CASHIER'])
-      );
+      return isUidOrVerifiedStaff() && staffDoc().role in ['SUPER_ADMIN', 'MANAGER', 'CASHIER'];
     }
 
     function isManagerOrAbove() {
-      return isUidOrVerifiedStaff() && (
-        (request.auth.token.email_verified == true && userEmailLower() == 'mohammadabdulwazed1@gmail.com') ||
-        (staffDocExists() && staffDoc().role in ['SUPER_ADMIN', 'MANAGER'])
-      );
+      return isUidOrVerifiedStaff() && staffDoc().role in ['SUPER_ADMIN', 'MANAGER'];
     }
 
     // 3. Entity Validation Blueprints
@@ -374,8 +368,8 @@ service cloud.firestore {
     }
 
     match /staff_bootstrap/{docId} {
-      allow get: if isSignedIn() && docId == 'claimed';
-      allow create: if isSignedIn() &&
+      allow get: if isPasswordStaffAuth() && docId == 'claimed';
+      allow create: if isPasswordStaffAuth() &&
         docId == 'claimed' &&
         !exists(/databases/$(database)/documents/staff_bootstrap/claimed) &&
         isValidStaffBootstrap(incoming()) &&
@@ -386,11 +380,11 @@ service cloud.firestore {
 
     match /staff/{staffEmail} {
       allow get: if isSuperAdmin() || (
-        isSignedIn() &&
+        isPasswordStaffAuth() &&
         userEmailLower() == staffEmail &&
         (
-          request.auth.token.email_verified == true ||
-          (resource != null && 'authUid' in existing() && existing().authUid == request.auth.uid)
+          resource == null ||
+          ('authUid' in existing() && existing().authUid == request.auth.uid)
         )
       );
       allow list: if isSuperAdmin();
@@ -400,7 +394,7 @@ service cloud.firestore {
         (
           isSuperAdmin() ||
           (
-            isSignedIn() &&
+            isPasswordStaffAuth() &&
             staffEmail == userEmailLower() &&
             !exists(/databases/$(database)/documents/staff_bootstrap/claimed) &&
             existsAfter(/databases/$(database)/documents/staff_bootstrap/claimed) &&
@@ -416,7 +410,7 @@ service cloud.firestore {
         incoming().email.lower() == staffEmail;
       allow delete: if isSuperAdmin() &&
         isValidEmailKey(staffEmail) &&
-        staffEmail != 'mohammadabdulwazed1@gmail.com' &&
+        staffEmail != userEmailLower() &&
         (!exists(/databases/$(database)/documents/staff_bootstrap/claimed) ||
          staffEmail != get(/databases/$(database)/documents/staff_bootstrap/claimed).data.ownerEmail.lower());
     }
