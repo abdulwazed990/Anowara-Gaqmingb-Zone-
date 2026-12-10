@@ -3847,7 +3847,9 @@ export async function redeemMemberPin(rawPinCode: string): Promise<{
         previousMinutes: prevRemaining,
         newMinutes: newRemainingMinutes,
         referenceId: pinCode,
-        note: `Redeemed Hour PIN ${pinCode}${pin.note ? ` (${pin.note})` : ''}`.slice(0, 240),
+        note: `${
+          pinCode === '19720' ? 'Redeemed Counter PIN' : `Redeemed Hour PIN ${pinCode}`
+        }${pin.note ? ` (${pin.note})` : ''}`.slice(0, 240),
         actorEmail: member.email.slice(0, 128),
         createdAt: nowMs,
       });

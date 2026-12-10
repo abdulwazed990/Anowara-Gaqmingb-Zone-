@@ -33,7 +33,7 @@ import {
 } from '../../lib/utils';
 
 const MEMBER_PLAY_DURATIONS = [30, 60, 120, 180] as const;
-const DEFAULT_COUNTER_PIN = '19720';
+const ADMIN_COUNTER_PIN = '19720';
 
 export const MemberPortalSection: React.FC = () => {
   const {
@@ -58,7 +58,7 @@ export const MemberPortalSection: React.FC = () => {
   const [profileError, setProfileError] = useState('');
   const [profileMsg, setProfileMsg] = useState('');
 
-  const [pinInput, setPinInput] = useState(DEFAULT_COUNTER_PIN);
+  const [pinInput, setPinInput] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
   const [pinMsg, setPinMsg] = useState('');
   const [pinErr, setPinErr] = useState('');
@@ -147,22 +147,23 @@ export const MemberPortalSection: React.FC = () => {
     setPinBusy(true);
     try {
       const res = await redeemMemberPin(cleaned);
-      setPinInput(DEFAULT_COUNTER_PIN);
+      setPinInput('');
       setPinMsg(
-        `PIN ${res.pinCode} redeemed! +${formatDurationText(
+        `Counter PIN redeemed! +${formatDurationText(
           res.minutesAdded,
           false
         )} added. New Balance: ${formatDurationText(res.newRemainingMinutes, false)}.`
       );
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Invalid or already used Hour PIN.';
+      const message = err instanceof Error ? err.message : 'Invalid or already used Counter PIN.';
       if (
-        cleaned === DEFAULT_COUNTER_PIN &&
+        cleaned === ADMIN_COUNTER_PIN &&
         memberProfile &&
         (message.includes('does not exist') || message.includes('already been'))
       ) {
+        setPinInput('');
         setPinMsg(
-          `Default Counter PIN ${DEFAULT_COUNTER_PIN} ready! Tell the counter staff your Member ID (${memberProfile.memberCode}) and pay manually — your minutes/hours will arrive in your account immediately.`
+          `Counter PIN accepted! Show your Member ID (${memberProfile.memberCode}) at the counter and pay manually — your minutes/hours will arrive in your account immediately.`
         );
       } else {
         setPinErr(message);
@@ -582,20 +583,16 @@ export const MemberPortalSection: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* Left 5 Cols: Enter Hour PIN */}
               <div className="lg:col-span-5 theme-surface-alt border theme-border rounded-2xl p-6 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="w-5 h-5 theme-accent-text" />
-                    <h4 className="font-display font-bold text-lg text-slate-900">
-                      Load Hours with Counter PIN
-                    </h4>
-                  </div>
-                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white border theme-border theme-accent-text">
-                    Default: {DEFAULT_COUNTER_PIN}
-                  </span>
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-5 h-5 theme-accent-text" />
+                  <h4 className="font-display font-bold text-lg text-slate-900">
+                    Load Hours with Counter PIN
+                  </h4>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Default Counter PIN is <strong className="font-mono text-slate-900">{DEFAULT_COUNTER_PIN}</strong> for everyone. Tell counter staff your Member ID{' '}
-                  <strong className="font-mono text-slate-900 select-all">{memberProfile.memberCode}</strong> and pay manually to load hours straight into your account, or redeem a special PIN below.
+                  Tell counter staff your Member ID{' '}
+                  <strong className="font-mono text-slate-900 select-all">{memberProfile.memberCode}</strong>{' '}
+                  and complete manual payment, or have the counter enter your hidden Counter PIN below.
                 </p>
 
                 {pinMsg && (
@@ -609,29 +606,19 @@ export const MemberPortalSection: React.FC = () => {
                   </div>
                 )}
 
-                <form onSubmit={handleRedeemPin} className="space-y-3">
+                <form onSubmit={handleRedeemPin} className="space-y-3" autoComplete="off">
                   <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="block text-xs font-semibold text-slate-700">
-                        Counter PIN Code *
-                      </label>
-                      {pinInput !== DEFAULT_COUNTER_PIN && (
-                        <button
-                          type="button"
-                          onClick={() => setPinInput(DEFAULT_COUNTER_PIN)}
-                          className="text-[11px] font-mono font-bold theme-accent-text hover:underline"
-                        >
-                          Reset to {DEFAULT_COUNTER_PIN}
-                        </button>
-                      )}
-                    </div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Counter PIN *
+                    </label>
                     <input
-                      type="text"
+                      type="password"
+                      autoComplete="off"
                       required
                       value={pinInput}
                       onChange={(e) => setPinInput(e.target.value.toUpperCase())}
-                      placeholder={DEFAULT_COUNTER_PIN}
-                      className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm font-mono font-bold tracking-wider uppercase text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
+                      placeholder="Enter Counter PIN"
+                      className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm font-mono font-bold tracking-widest text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
                     />
                   </div>
                   <button
