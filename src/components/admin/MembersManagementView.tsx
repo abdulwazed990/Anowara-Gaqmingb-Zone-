@@ -61,7 +61,7 @@ export const MembersManagementView: React.FC<MembersManagementViewProps> = ({ on
   const [pinHours, setPinHours] = useState(2);
   const [pinMinutes, setPinMinutes] = useState(0);
   const [pinAssignedPhone, setPinAssignedPhone] = useState('');
-  const [pinCustomCode, setPinCustomCode] = useState('');
+  const [pinCustomCode, setPinCustomCode] = useState('19720');
   const [pinNote, setPinNote] = useState('');
   const [lastCreatedPin, setLastCreatedPin] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState('');
@@ -111,11 +111,14 @@ export const MembersManagementView: React.FC<MembersManagementViewProps> = ({ on
 
   const filteredMembers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const qCompact = q.replace(/[^a-z0-9]/g, '');
     const normQ = normalizePhoneForMatch(searchQuery);
     if (!q) return membersList;
     return membersList.filter((m) => {
       if (m.name.toLowerCase().includes(q)) return true;
-      if (m.memberCode.toLowerCase().includes(q)) return true;
+      const codeLower = (m.memberCode || '').toLowerCase();
+      if (codeLower.includes(q)) return true;
+      if (qCompact.length >= 2 && codeLower.replace(/[^a-z0-9]/g, '').includes(qCompact)) return true;
       if (m.email.toLowerCase().includes(q)) return true;
       if (normQ.length >= 3 && normalizePhoneForMatch(m.phone).includes(normQ)) return true;
       return m.phone.toLowerCase().includes(q);
@@ -234,7 +237,7 @@ export const MembersManagementView: React.FC<MembersManagementViewProps> = ({ on
         note: pinNote,
       });
       setLastCreatedPin(created.code);
-      setPinCustomCode('');
+      setPinCustomCode('19720');
       setPinNote('');
       setStatusMessage(
         `Created Hour PIN ${created.code} (${formatDurationText(created.minutesValue, false)}${
@@ -650,14 +653,23 @@ export const MembersManagementView: React.FC<MembersManagementViewProps> = ({ on
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Custom PIN (Optional)
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Counter PIN (Default: 19720)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setPinCustomCode(pinCustomCode === '19720' ? '' : '19720')}
+                  className="text-[11px] font-mono font-bold theme-accent-text hover:underline"
+                >
+                  {pinCustomCode === '19720' ? 'Auto Random' : 'Use 19720'}
+                </button>
+              </div>
               <input
                 type="text"
                 value={pinCustomCode}
                 onChange={(e) => setPinCustomCode(e.target.value.toUpperCase())}
-                placeholder="Auto AGZ..."
+                placeholder="19720 or Auto AGZ..."
                 className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono font-bold uppercase text-slate-900"
               />
             </div>
@@ -813,7 +825,7 @@ export const MembersManagementView: React.FC<MembersManagementViewProps> = ({ on
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search phone, name, or AGZM..."
+              placeholder="Search Member ID, phone, or name..."
               className="w-full pl-9 pr-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
             />
           </div>

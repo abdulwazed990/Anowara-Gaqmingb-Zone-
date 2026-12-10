@@ -18,6 +18,7 @@ import {
   Play,
   Plus,
   Printer,
+  Search,
   ShieldCheck,
   ShoppingBag,
   Square,
@@ -144,7 +145,21 @@ export const PosTerminal: React.FC = () => {
   >({});
   const [showInlinePinForm, setShowInlinePinForm] = useState(false);
   const [inlinePinHours, setInlinePinHours] = useState(2);
+  const [inlinePinCustomCode, setInlinePinCustomCode] = useState('19720');
   const [generatedInlinePin, setGeneratedInlinePin] = useState('');
+
+  // Dedicated POS Member ID Search & Instant Manual Payment Hour Top-Up
+  const [memberSearchQuery, setMemberSearchQuery] = useState('');
+  const [selectedPosMemberId, setSelectedPosMemberId] = useState('');
+  const [topUpHours, setTopUpHours] = useState(1);
+  const [topUpMinutes, setTopUpMinutes] = useState(0);
+  const [topUpAmountPaid, setTopUpAmountPaid] = useState(
+    String(publicSettings.hourlyRate || 100)
+  );
+  const [topUpPaymentMethod, setTopUpPaymentMethod] = useState<'CASH' | 'MOBILE'>('CASH');
+  const [topUpNote, setTopUpNote] = useState('');
+  const [memberPlayStationId, setMemberPlayStationId] = useState('');
+  const [memberPlayMinutes, setMemberPlayMinutes] = useState(60);
 
   // Direct auto-print payload (renders off-screen .print-root & prints with NO preview popup)
   const [autoPrintPayload, setAutoPrintPayload] = useState<AutoPrintPayload | null>(null);
@@ -395,7 +410,27 @@ export const PosTerminal: React.FC = () => {
     [allMemberPlayRequests]
   );
 
-  const matchedMember = useMemo(() => {
+  const memberSearchResults = useMemo(() => {
+    const q = memberSearchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const qCompact = q.replace(/[^a-z0-9]/g, '');
+    const normQ = normalizePhoneForMatch(q);
+    return membersList
+      .filter((m) => {
+        const codeLower = (m.memberCode || '').toLowerCase();
+        if (codeLower.includes(q)) return true;
+        if (qCompact.length >= 2 && codeLower.replace(/[^a-z0-9]/g, '').includes(qCompact)) {
+          return true;
+        }
+        if (m.name.toLowerCase().includes(q)) return true;
+        if (m.email.toLowerCase().includes(q)) return true;
+        if (normQ.length >= 3 && normalizePhoneForMatch(m.phone).includes(normQ)) return true;
+        return m.phone.toLowerCase().includes(q);
+      })
+      .slice(0, 8);
+  }, [memberSearchQuery, membersList]);
+
+  const phoneMatchedMember = useMemo(() => {
     if (isCustomerLockedToFullStation) return undefined;
     const norm = normalizePhoneForMatch(customerPhone);
     if (norm.length < 6) return undefined;
@@ -404,6 +439,19 @@ export const PosTerminal: React.FC = () => {
       membersList.find((m) => normalizePhoneForMatch(m.phone).endsWith(norm))
     );
   }, [customerPhone, membersList, isCustomerLockedToFullStation]);
+
+  const posSelectedMember = useMemo(() => {
+    if (selectedPosMemberId) {
+      const explicit = membersList.find((m) => m.id === selectedPosMemberId);
+      if (explicit) return explicit;
+    }
+    if (memberSearchResults.length === 1) {
+      return memberSearchResults[0];
+    }
+    return undefined;
+  }, [selectedPosMemberId, membersList, memberSearchResults]);
+
+  const matchedMember = posSelectedMember || phoneMatchedMember;
 
   const getRequestSelection = (req: MemberPlayRequest) => {
     const existing = requestSelections[req.id];
@@ -485,58 +533,118 @@ export const PosTerminal: React.FC = () => {
     }
   };
 
-  const handleStartWalkInMemberHours = async () => {
-    if (!matchedMember || !selectedStation || !stationIsFree || !selectedGameObj) return;
-    setPosError('');
-    setPosMessage('');
-    setBusy(true);
-    try {
-      const { booking, newRemainingMinutes } = await adminStartMemberWalkInSession({
-        memberId: matchedMember.id,
-        stationId: selectedStation.id,
-        gameId: selectedGameObj.id,
-        durationMinutes,
-      });
-      setCustomerName('');
-      setCustomerPhone('');
-      setGeneratedInlinePin('');
-      setShowInlinePinForm(false);
-      setPosMessage(
-        `${selectedStation.name} started for Member ${matchedMember.name} (${formatDurationText(
-          durationMinutes,
-          false
-        )} cut · ${formatDurationText(newRemainingMinutes, false)} left).`
-      );
-      setAutoPrintPayload({ kind: 'TOKEN', booking });
-    } catch (err) {
-      setPosError(err instanceof Error ? err.message : 'Could not start member hour session.');
-    } finally {
-      setBusy(false);
+  const handleSelectPosMember = (member: (typeof membersList)[number]) => {
+    setSelectedPosMemberId(member.id);
+    setMemberSearchQuery(member.memberCode);
+    setGeneratedInlinePin('');
+    if (!isCustomerLockedToFullStation) {
+      setCustomerName(member.name);
+      setCustomerPhone(member.phone);
+    }
+    if (!memberPlayStationId && allFreeStations[0]) {
+      setMemberPlayStationId(allFreeStations[0].id);
     }
   };
 
-  const handleQuickMemberTopUp = async (hoursToAdd: number) => {
+  const handleClearPosMember = () => {
+    setSelectedPosMemberId('');
+    setMemberSearchQuery('');
+    setGeneratedInlinePin('');
+    setShowInlinePinForm(false);
+    setTopUpNote('');
+    if (!isCustomerLockedToFullStation) {
+      setCustomerName('');
+      setCustomerPhone('');
+    }
+  };
+
+  const handleApplyTopUpPreset = (totalMins: number) => {
+    setTopUpHours(Math.floor(totalMins / 60));
+    setTopUpMinutes(totalMins % 60);
+    const suggestedPrice = calculateBookedGamingCharge(
+      totalMins,
+      false,
+      publicSettings.halfHourRate || 60,
+      publicSettings.hourlyRate || 100
+    );
+    setTopUpAmountPaid(String(suggestedPrice));
+  };
+
+  const handleManualMemberTopUp = async () => {
     if (!matchedMember) return;
-    const addMins = hoursToAdd * 60;
-    const cashCharge = Math.round(hoursToAdd * (publicSettings.hourlyRate || 100));
+    const totalMins = Math.round(
+      Math.max(0, Number(topUpHours) || 0) * 60 + Math.max(0, Number(topUpMinutes) || 0)
+    );
+    if (totalMins <= 0) {
+      setPosError('Enter at least 1 minute or 1 hour to add to the member account.');
+      return;
+    }
+    const manualPaid = Math.max(0, Math.round(Number(topUpAmountPaid) || 0));
     setPosError('');
     setPosMessage('');
     setBusy(true);
     try {
       const res = await adminAdjustMemberHours({
         memberId: matchedMember.id,
-        minutesDelta: addMins,
-        amountPaid: cashCharge,
-        paymentMethod: 'CASH',
-        note: `POS Quick Top-up (+${hoursToAdd}h, ৳${cashCharge})`,
+        minutesDelta: totalMins,
+        amountPaid: manualPaid,
+        paymentMethod: topUpPaymentMethod,
+        note:
+          topUpNote.trim() ||
+          `POS ID Top-up (${matchedMember.memberCode}: +${formatDurationText(
+            totalMins,
+            false
+          )}, ${topUpPaymentMethod} ৳${manualPaid})`,
       });
+      setTopUpNote('');
       setPosMessage(
-        `Added +${hoursToAdd}h to ${matchedMember.name} (${formatBDT(
-          cashCharge
-        )} recorded). New Balance: ${formatDurationText(res.newRemainingMinutes, false)}.`
+        `${matchedMember.name} (${matchedMember.memberCode}): +${formatDurationText(
+          totalMins,
+          false
+        )} added immediately${
+          manualPaid > 0 ? ` · Paid ${formatBDT(manualPaid)} (${topUpPaymentMethod})` : ''
+        }. New Live Balance: ${formatDurationText(res.newRemainingMinutes, false)}.`
       );
     } catch (err) {
       setPosError(err instanceof Error ? err.message : 'Could not add member hours.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartWalkInMemberHours = async (overrideStationId?: string, overrideMinutes?: number) => {
+    const targetStation =
+      (overrideStationId && allFreeStations.find((s) => s.id === overrideStationId)) ||
+      (stationIsFree && selectedStation ? selectedStation : allFreeStations[0]);
+    const cutMins = overrideMinutes ?? durationMinutes;
+    if (!matchedMember || !targetStation || !selectedGameObj) {
+      setPosError('Select a FREE station and game first.');
+      return;
+    }
+    setPosError('');
+    setPosMessage('');
+    setBusy(true);
+    try {
+      const { booking, newRemainingMinutes } = await adminStartMemberWalkInSession({
+        memberId: matchedMember.id,
+        stationId: targetStation.id,
+        gameId: selectedGameObj.id,
+        durationMinutes: cutMins,
+      });
+      setSelectedStationId(targetStation.id);
+      setCustomerName('');
+      setCustomerPhone('');
+      setGeneratedInlinePin('');
+      setShowInlinePinForm(false);
+      setPosMessage(
+        `${targetStation.name} started for Member ${matchedMember.name} (${matchedMember.memberCode}) — ${formatDurationText(
+          cutMins,
+          false
+        )} cut · ${formatDurationText(newRemainingMinutes, false)} left.`
+      );
+      setAutoPrintPayload({ kind: 'TOKEN', booking });
+    } catch (err) {
+      setPosError(err instanceof Error ? err.message : 'Could not start member hour session.');
     } finally {
       setBusy(false);
     }
@@ -551,12 +659,13 @@ export const PosTerminal: React.FC = () => {
       const pin = await adminCreateMemberPin({
         hours: Math.max(1, inlinePinHours),
         minutes: 0,
+        customCode: inlinePinCustomCode,
         assignedPhone: matchedMember.phone,
-        note: `Issued at POS for ${matchedMember.name}`,
+        note: `Issued at POS for ${matchedMember.name} (${matchedMember.memberCode})`,
       });
       setGeneratedInlinePin(pin.code);
       setPosMessage(
-        `Hour PIN ${pin.code} (${inlinePinHours}h) generated for ${matchedMember.name} (${matchedMember.phone}).`
+        `Counter PIN ${pin.code} (${inlinePinHours}h) active for ${matchedMember.name} (${matchedMember.memberCode}).`
       );
     } catch (err) {
       setPosError(err instanceof Error ? err.message : 'Could not generate PIN.');
@@ -1194,6 +1303,344 @@ export const PosTerminal: React.FC = () => {
             </div>
           )}
 
+          {/* Always-Available Member ID Search & Instant Manual Payment Top-Up */}
+          <div className="theme-surface border theme-border rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                  <Search className="w-4 h-4 theme-accent-text" />
+                  Member ID Search &amp; Manual Payment Hour Top-Up
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Search any Member ID, phone, or name to take manual payment and credit minutes/hours straight to their live account.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 w-full md:w-96">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={memberSearchQuery}
+                    onChange={(e) => {
+                      setMemberSearchQuery(e.target.value);
+                      if (selectedPosMemberId) setSelectedPosMemberId('');
+                    }}
+                    placeholder="Enter Member ID (MEM-... / 4 digits) or Phone..."
+                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-mono font-semibold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                {(memberSearchQuery || matchedMember) && (
+                  <button
+                    type="button"
+                    onClick={handleClearPosMember}
+                    className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 shrink-0"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {memberSearchQuery.trim() !== '' && memberSearchResults.length === 0 && (
+              <div className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-300 rounded-lg px-3 py-2">
+                No member found matching &ldquo;{memberSearchQuery}&rdquo;. Ask the player to check their Member ID on their Membership Card.
+              </div>
+            )}
+
+            {memberSearchResults.length > 1 && !selectedPosMemberId && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {memberSearchResults.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleSelectPosMember(m)}
+                    className="text-left bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-400 rounded-lg p-2.5 flex items-center gap-2.5 transition-colors"
+                  >
+                    <div className="w-9 h-9 rounded-full bg-white border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
+                      {isSafeImageUrl(m.photoUrl) ? (
+                        <img src={m.photoUrl} alt={m.name} className="w-full h-full object-cover" />
+                      ) : (
+                        <User className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 truncate">{m.name}</div>
+                      <div className="text-[11px] font-mono font-bold text-blue-700 truncate">
+                        {m.memberCode}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500">
+                        {m.phone} · {formatDurationText(m.remainingMinutes, false)}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {matchedMember && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-12 h-12 rounded-full border border-blue-200 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                      {isSafeImageUrl(matchedMember.photoUrl) ? (
+                        <img
+                          src={matchedMember.photoUrl}
+                          alt={matchedMember.name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <User className="w-5 h-5 text-blue-500" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">
+                          {matchedMember.name}
+                        </span>
+                        <span className="text-[11px] font-mono font-extrabold px-2 py-0.5 rounded bg-white border border-blue-300 text-blue-900 select-all">
+                          {matchedMember.memberCode}
+                        </span>
+                        <span className="text-xs font-mono font-semibold text-slate-700">
+                          {matchedMember.phone}
+                        </span>
+                        {!matchedMember.isActive && (
+                          <span className="text-[11px] font-bold text-red-700">SUSPENDED</span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-700 font-mono tabular-nums mt-0.5">
+                        Live Account Balance:{' '}
+                        <strong className="text-emerald-700 text-sm">
+                          {formatDurationText(matchedMember.remainingMinutes, false)}
+                        </strong>{' '}
+                        ({matchedMember.remainingMinutes} min)
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowInlinePinForm((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Counter PIN (19720)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Manual Payment -> Instant Minutes/Hours Credit Form */}
+                <div className="bg-white border border-blue-200 rounded-lg p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+                      Manual Payment &rarr; Instant Add Hours/Minutes
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { label: '+30m', mins: 30 },
+                        { label: '+1h', mins: 60 },
+                        { label: '+2h', mins: 120 },
+                        { label: '+3h', mins: 180 },
+                        { label: '+5h', mins: 300 },
+                      ].map((p) => {
+                        const selected = topUpHours * 60 + topUpMinutes === p.mins;
+                        return (
+                          <button
+                            key={p.label}
+                            type="button"
+                            onClick={() => handleApplyTopUpPreset(p.mins)}
+                            className={`px-2.5 py-1 rounded-md border text-[11px] font-mono font-bold transition-colors ${
+                              selected
+                                ? 'theme-accent-bg border-transparent'
+                                : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-blue-50'
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Hours
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        value={topUpHours}
+                        onChange={(e) => setTopUpHours(Math.max(0, Number(e.target.value)))}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono font-bold text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Minutes
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={59}
+                        value={topUpMinutes}
+                        onChange={(e) =>
+                          setTopUpMinutes(Math.max(0, Math.min(59, Number(e.target.value))))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono font-bold text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Manual Pay (৳)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={topUpAmountPaid}
+                        onChange={(e) => setTopUpAmountPaid(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono font-bold text-slate-900"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Method
+                      </label>
+                      <select
+                        value={topUpPaymentMethod}
+                        onChange={(e) =>
+                          setTopUpPaymentMethod(e.target.value as 'CASH' | 'MOBILE')
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-900 bg-white"
+                      >
+                        <option value="CASH">CASH</option>
+                        <option value="MOBILE">MOBILE</option>
+                      </select>
+                    </div>
+                    <div className="col-span-2 sm:col-span-4">
+                      <button
+                        type="button"
+                        disabled={busy || topUpHours * 60 + topUpMinutes <= 0}
+                        onClick={handleManualMemberTopUp}
+                        className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap shadow-xs"
+                      >
+                        Add +{formatDurationText(topUpHours * 60 + topUpMinutes, false)} (
+                        {formatBDT(Math.max(0, Number(topUpAmountPaid) || 0))})
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Start Free Station directly from Member Account */}
+                {allFreeStations.length > 0 && selectedGameObj && (
+                  <div className="bg-white border border-emerald-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-emerald-900">
+                      Start Station Using Member Hours ({selectedGameObj.name}):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={
+                          memberPlayStationId &&
+                          allFreeStations.some((s) => s.id === memberPlayStationId)
+                            ? memberPlayStationId
+                            : stationIsFree && selectedStation
+                            ? selectedStation.id
+                            : allFreeStations[0]?.id || ''
+                        }
+                        onChange={(e) => setMemberPlayStationId(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-900"
+                      >
+                        {allFreeStations.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            Stn 0{st.stationNumber} (FREE)
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={memberPlayMinutes}
+                        onChange={(e) => setMemberPlayMinutes(Number(e.target.value))}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-mono font-bold text-slate-900"
+                      >
+                        {[30, 60, 90, 120, 180, 240, 300].map((m) => (
+                          <option key={m} value={m}>
+                            {formatDurationText(m, false)}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          !matchedMember.isActive ||
+                          matchedMember.remainingMinutes < memberPlayMinutes
+                        }
+                        onClick={() =>
+                          handleStartWalkInMemberHours(
+                            memberPlayStationId ||
+                              (stationIsFree && selectedStation
+                                ? selectedStation.id
+                                : allFreeStations[0]?.id),
+                            memberPlayMinutes
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Start &amp; Cut {formatDurationText(memberPlayMinutes, false)}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {showInlinePinForm && (
+                  <div className="border-t border-blue-200 pt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-700">
+                        Issue PIN for {matchedMember.phone}:
+                      </span>
+                      <input
+                        type="text"
+                        value={inlinePinCustomCode}
+                        onChange={(e) => setInlinePinCustomCode(e.target.value.toUpperCase())}
+                        placeholder="19720"
+                        className="w-24 px-2 py-1.5 rounded-lg bg-white border border-slate-300 font-mono font-bold uppercase text-slate-900"
+                      />
+                      <select
+                        value={inlinePinHours}
+                        onChange={(e) => setInlinePinHours(Number(e.target.value))}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 font-mono font-bold text-slate-900"
+                      >
+                        {[1, 2, 3, 5, 10, 15, 20].map((h) => (
+                          <option key={h} value={h}>
+                            {h} {h === 1 ? 'Hour' : 'Hours'} ({h * 60}m)
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleGenerateInlineMemberPin}
+                        className="px-3 py-1.5 rounded-lg theme-accent-bg font-bold"
+                      >
+                        Activate PIN
+                      </button>
+                    </div>
+                    {generatedInlinePin && (
+                      <div className="flex items-center gap-2 bg-white border border-emerald-300 rounded-lg px-3 py-1">
+                        <span className="text-[11px] text-slate-500">Active Counter PIN:</span>
+                        <span className="font-mono font-extrabold text-sm text-emerald-700 select-all">
+                          {generatedInlinePin}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* SINGLE Unified Customer Entry + Auto Member Lookup */}
           <form
             onSubmit={handleCustomerSubmit}
@@ -1238,6 +1685,7 @@ export const PosTerminal: React.FC = () => {
                     );
                     if (matchedMem) {
                       setCustomerPhone(matchedMem.phone);
+                      setSelectedPosMemberId(matchedMem.id);
                       return;
                     }
                     const matched = customers.find(
@@ -1290,6 +1738,7 @@ export const PosTerminal: React.FC = () => {
                         membersList.find((m) => normalizePhoneForMatch(m.phone).endsWith(norm));
                       if (foundMem) {
                         setCustomerName(foundMem.name);
+                        setSelectedPosMemberId(foundMem.id);
                         return;
                       }
                       const foundCust = customers.find(
@@ -1306,7 +1755,7 @@ export const PosTerminal: React.FC = () => {
                 <datalist id="pos-member-phones">
                   {membersList.map((m) => (
                     <option key={m.id} value={m.phone}>
-                      {m.name} ({formatDurationText(m.remainingMinutes, false)})
+                      {m.name} ({m.memberCode} · {formatDurationText(m.remainingMinutes, false)})
                     </option>
                   ))}
                 </datalist>
@@ -1336,130 +1785,6 @@ export const PosTerminal: React.FC = () => {
                 )}
               </div>
             </div>
-
-            {/* Matched Member Card Strip */}
-            {matchedMember && !isCustomerLockedToFullStation && (
-              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-11 h-11 rounded-full border border-blue-200 bg-white overflow-hidden flex items-center justify-center shrink-0">
-                      {isSafeImageUrl(matchedMember.photoUrl) ? (
-                        <img
-                          src={matchedMember.photoUrl}
-                          alt={matchedMember.name}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <User className="w-5 h-5 text-blue-500" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-slate-900">
-                          {matchedMember.name}
-                        </span>
-                        <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-white border border-blue-200 text-blue-800">
-                          {matchedMember.memberCode}
-                        </span>
-                        {!matchedMember.isActive && (
-                          <span className="text-[11px] font-bold text-red-700">SUSPENDED</span>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-700 font-mono tabular-nums mt-0.5">
-                        Available Balance:{' '}
-                        <strong className="text-emerald-700 text-sm">
-                          {formatDurationText(matchedMember.remainingMinutes, false)}
-                        </strong>{' '}
-                        ({matchedMember.remainingMinutes} min)
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {stationIsFree && selectedStation && (
-                      <button
-                        type="button"
-                        disabled={
-                          busy ||
-                          !matchedMember.isActive ||
-                          matchedMember.remainingMinutes < durationMinutes
-                        }
-                        onClick={handleStartWalkInMemberHours}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap shadow-sm"
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        Start {selectedStation.name} ({formatDurationText(durationMinutes, false)}{' '}
-                        Member Hours)
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleQuickMemberTopUp(1)}
-                      className="px-2.5 py-2 rounded-lg bg-white border border-blue-300 hover:bg-blue-100 text-blue-900 text-xs font-bold whitespace-nowrap"
-                    >
-                      +1h ({formatBDT(publicSettings.hourlyRate || 100)})
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleQuickMemberTopUp(2)}
-                      className="px-2.5 py-2 rounded-lg bg-white border border-blue-300 hover:bg-blue-100 text-blue-900 text-xs font-bold whitespace-nowrap"
-                    >
-                      +2h ({formatBDT((publicSettings.hourlyRate || 100) * 2)})
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowInlinePinForm((v) => !v)}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      Hour PIN
-                    </button>
-                  </div>
-                </div>
-
-                {showInlinePinForm && (
-                  <div className="border-t border-blue-200 pt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-slate-700">
-                        Issue PIN for {matchedMember.phone}:
-                      </span>
-                      <select
-                        value={inlinePinHours}
-                        onChange={(e) => setInlinePinHours(Number(e.target.value))}
-                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 font-mono font-bold text-slate-900"
-                      >
-                        {[1, 2, 3, 5, 10, 15, 20].map((h) => (
-                          <option key={h} value={h}>
-                            {h} {h === 1 ? 'Hour' : 'Hours'} ({h * 60}m)
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleGenerateInlineMemberPin}
-                        className="px-3 py-1.5 rounded-lg theme-accent-bg font-bold"
-                      >
-                        Generate PIN
-                      </button>
-                    </div>
-                    {generatedInlinePin && (
-                      <div className="flex items-center gap-2 bg-white border border-emerald-300 rounded-lg px-3 py-1">
-                        <span className="text-[11px] text-slate-500">Give Player PIN:</span>
-                        <span className="font-mono font-extrabold text-sm text-emerald-700 select-all">
-                          {generatedInlinePin}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
           </form>
 
           {/* Main 12-Col Layout: Left (Game + Food Pickers) | Right (Combined Single Bill) */}

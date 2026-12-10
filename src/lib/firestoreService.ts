@@ -3965,7 +3965,14 @@ export async function adminCreateMemberPin(params: {
   try {
     const existing = await getDoc(pinRef);
     if (existing.exists()) {
-      throw new Error(`PIN code "${code}" already exists. Try another code or leave blank to auto-generate.`);
+      const existingData = existing.data() as { status?: string; assignedPhone?: string };
+      if (existingData.status === 'ACTIVE') {
+        throw new Error(
+          `PIN code "${code}" is currently ACTIVE${
+            existingData.assignedPhone ? ` for ${existingData.assignedPhone}` : ''
+          }. Cancel it first or let the member redeem it.`
+        );
+      }
     }
     const payload: MemberPin = {
       id: code,
@@ -3988,7 +3995,7 @@ export async function adminCreateMemberPin(params: {
     );
     return payload;
   } catch (err) {
-    if (err instanceof Error && err.message.includes('already exists')) throw err;
+    if (err instanceof Error && err.message.includes('currently ACTIVE')) throw err;
     handleFirestoreError(err, OperationType.CREATE, `member_pins/${code}`);
   }
 }

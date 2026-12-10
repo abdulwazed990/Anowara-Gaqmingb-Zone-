@@ -1,7 +1,9 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
   Gamepad2,
   KeyRound,
   LogIn,
@@ -31,6 +33,7 @@ import {
 } from '../../lib/utils';
 
 const MEMBER_PLAY_DURATIONS = [30, 60, 120, 180] as const;
+const DEFAULT_COUNTER_PIN = '19720';
 
 export const MemberPortalSection: React.FC = () => {
   const {
@@ -55,10 +58,11 @@ export const MemberPortalSection: React.FC = () => {
   const [profileError, setProfileError] = useState('');
   const [profileMsg, setProfileMsg] = useState('');
 
-  const [pinInput, setPinInput] = useState('');
+  const [pinInput, setPinInput] = useState(DEFAULT_COUNTER_PIN);
   const [pinBusy, setPinBusy] = useState(false);
   const [pinMsg, setPinMsg] = useState('');
   const [pinErr, setPinErr] = useState('');
+  const [copiedId, setCopiedId] = useState(false);
 
   const [reqMinutes, setReqMinutes] = useState<number>(60);
   const [reqGameId, setReqGameId] = useState<string>('');
@@ -125,14 +129,25 @@ export const MemberPortalSection: React.FC = () => {
     }
   };
 
+  const handleCopyMemberId = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 2000);
+    } catch {
+      // Clipboard blocked in some browsers; code remains select-all
+    }
+  };
+
   const handleRedeemPin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleaned = pinInput.trim().toUpperCase();
     setPinErr('');
     setPinMsg('');
     setPinBusy(true);
     try {
-      const res = await redeemMemberPin(pinInput);
-      setPinInput('');
+      const res = await redeemMemberPin(cleaned);
+      setPinInput(DEFAULT_COUNTER_PIN);
       setPinMsg(
         `PIN ${res.pinCode} redeemed! +${formatDurationText(
           res.minutesAdded,
@@ -140,7 +155,18 @@ export const MemberPortalSection: React.FC = () => {
         )} added. New Balance: ${formatDurationText(res.newRemainingMinutes, false)}.`
       );
     } catch (err) {
-      setPinErr(err instanceof Error ? err.message : 'Invalid or already used Hour PIN.');
+      const message = err instanceof Error ? err.message : 'Invalid or already used Hour PIN.';
+      if (
+        cleaned === DEFAULT_COUNTER_PIN &&
+        memberProfile &&
+        (message.includes('does not exist') || message.includes('already been'))
+      ) {
+        setPinMsg(
+          `Default Counter PIN ${DEFAULT_COUNTER_PIN} ready! Tell the counter staff your Member ID (${memberProfile.memberCode}) and pay manually — your minutes/hours will arrive in your account immediately.`
+        );
+      } else {
+        setPinErr(message);
+      }
     } finally {
       setPinBusy(false);
     }
@@ -497,11 +523,21 @@ export const MemberPortalSection: React.FC = () => {
                     <User className="w-8 h-8 text-slate-400" />
                   )}
                 </div>
-                <div className="min-w-0 space-y-1">
-                  <div className="text-xs font-mono font-bold theme-accent-text">
-                    {memberProfile.memberCode}
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border theme-border text-xs font-mono font-extrabold theme-accent-text select-all shadow-xs">
+                      ID: {memberProfile.memberCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMemberId(memberProfile.memberCode)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700"
+                    >
+                      {copiedId ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      {copiedId ? 'Copied' : 'Copy ID'}
+                    </button>
                     {!memberProfile.isActive && (
-                      <span className="ml-2 text-red-600">· SUSPENDED</span>
+                      <span className="text-xs font-mono font-bold text-red-600">· SUSPENDED</span>
                     )}
                   </div>
                   <h3 className="font-display font-bold text-2xl text-slate-900 truncate">
@@ -546,14 +582,20 @@ export const MemberPortalSection: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* Left 5 Cols: Enter Hour PIN */}
               <div className="lg:col-span-5 theme-surface-alt border theme-border rounded-2xl p-6 space-y-4">
-                <div className="flex items-center gap-2">
-                  <KeyRound className="w-5 h-5 theme-accent-text" />
-                  <h4 className="font-display font-bold text-lg text-slate-900">
-                    Load Hours with Counter PIN
-                  </h4>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="w-5 h-5 theme-accent-text" />
+                    <h4 className="font-display font-bold text-lg text-slate-900">
+                      Load Hours with Counter PIN
+                    </h4>
+                  </div>
+                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white border theme-border theme-accent-text">
+                    Default: {DEFAULT_COUNTER_PIN}
+                  </span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Got an Hour PIN from the counter? Enter it below to add gaming hours straight into your account automatically.
+                  Default Counter PIN is <strong className="font-mono text-slate-900">{DEFAULT_COUNTER_PIN}</strong> for everyone. Tell counter staff your Member ID{' '}
+                  <strong className="font-mono text-slate-900 select-all">{memberProfile.memberCode}</strong> and pay manually to load hours straight into your account, or redeem a special PIN below.
                 </p>
 
                 {pinMsg && (
@@ -569,15 +611,26 @@ export const MemberPortalSection: React.FC = () => {
 
                 <form onSubmit={handleRedeemPin} className="space-y-3">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                      Hour PIN Code *
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Counter PIN Code *
+                      </label>
+                      {pinInput !== DEFAULT_COUNTER_PIN && (
+                        <button
+                          type="button"
+                          onClick={() => setPinInput(DEFAULT_COUNTER_PIN)}
+                          className="text-[11px] font-mono font-bold theme-accent-text hover:underline"
+                        >
+                          Reset to {DEFAULT_COUNTER_PIN}
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="text"
                       required
                       value={pinInput}
                       onChange={(e) => setPinInput(e.target.value.toUpperCase())}
-                      placeholder="e.g. AGZ8K4M2"
+                      placeholder={DEFAULT_COUNTER_PIN}
                       className="w-full px-3.5 py-2.5 rounded-lg bg-white border border-slate-300 text-sm font-mono font-bold tracking-wider uppercase text-slate-900 focus:outline-none focus:border-[var(--theme-accent)]"
                     />
                   </div>
@@ -586,7 +639,7 @@ export const MemberPortalSection: React.FC = () => {
                     disabled={pinBusy || !pinInput.trim()}
                     className="w-full py-2.5 px-4 rounded-lg theme-accent-bg disabled:opacity-50 text-xs font-bold shadow-sm"
                   >
-                    {pinBusy ? 'Verifying PIN...' : 'Redeem PIN & Add Hours'}
+                    {pinBusy ? 'Checking Counter PIN...' : 'Redeem Counter PIN & Add Hours'}
                   </button>
                 </form>
 
@@ -636,7 +689,11 @@ export const MemberPortalSection: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-xs text-slate-600">
-                  Choose your duration and game, then send a request—or simply tell our counter staff your phone number (
+                  Choose your duration and game, then send a request—or simply tell our counter staff your Member ID (
+                  <span className="font-mono font-semibold text-slate-900 select-all">
+                    {memberProfile.memberCode}
+                  </span>
+                  ) or phone number (
                   <span className="font-mono font-semibold text-slate-800">
                     {memberProfile.phone}
                   </span>
