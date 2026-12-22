@@ -69,19 +69,17 @@ const NowProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (!document.hidden) {
-        setNowMs(Date.now());
-      }
+      setNowMs(Date.now());
     }, 1000);
     const onVis = () => {
-      if (!document.hidden) {
-        setNowMs(Date.now());
-      }
+      setNowMs(Date.now());
     };
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onVis);
     return () => {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onVis);
     };
   }, []);
 
@@ -123,6 +121,7 @@ interface AppContextValue {
   publicSettings: PublicSettings;
   adminSettings: AdminSettings;
   stations: Station[];
+  stationsLoaded: boolean;
   games: Game[];
   products: Product[];
   availabilitySlots: AvailabilitySlot[];
@@ -191,6 +190,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [publicSettings, setPublicSettings] = useState<PublicSettings>(DEFAULT_PUBLIC_SETTINGS);
   const [adminSettings, setAdminSettings] = useState<AdminSettings>(DEFAULT_ADMIN_SETTINGS);
   const [stations, setStations] = useState<Station[]>(DEFAULT_STATIONS);
+  const [stationsLoaded, setStationsLoaded] = useState(false);
   const [games, setGames] = useState<Game[]>(DEFAULT_GAMES);
   const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
   const [availabilitySlots, setAvailabilitySlots] = useState<AvailabilitySlot[]>([]);
@@ -256,7 +256,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setActiveThemeState(settings.defaultTheme);
         }
       },
-      onStations: setStations,
+      onStations: (list) => {
+        setStations(list);
+        setStationsLoaded(true);
+      },
       onGames: setGames,
       onProducts: setProducts,
       onAvailabilitySlots: setAvailabilitySlots,
@@ -575,6 +578,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       publicSettings,
       adminSettings,
       stations,
+      stationsLoaded,
       games,
       products,
       availabilitySlots,
@@ -617,6 +621,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       publicSettings,
       adminSettings,
       stations,
+      stationsLoaded,
       games,
       products,
       availabilitySlots,

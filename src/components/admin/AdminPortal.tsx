@@ -38,6 +38,14 @@ import { alarmAudio, getStationTimerState } from '../../lib/utils';
 import type { PermissionKey } from '../../types';
 import { PosTerminal } from './PosTerminal';
 import { StationControlView } from './StationControlView';
+import { PhoneAlertsModal } from './PhoneAlertsSetup';
+import {
+  ackServerStationAlarm,
+  ensurePushSubscriptionSynced,
+  sendImmediateEventPush,
+  syncScheduledAlarmsToServer,
+} from '../../lib/pushNotifications';
+import { CRASH_BUFFER_MINUTES } from '../../lib/defaults';
 
 const DashboardOverview = lazy(() =>
   import('./DashboardOverview').then((m) => ({ default: m.DashboardOverview }))
@@ -97,23 +105,98 @@ const AdminAlarmBanner: React.FC<{ onGoToPos: (stationId?: string) => void }> = 
 }) => {
   const { stations, bookings, publicSettings, adminSettings, staffProfile, isAdminView } = useApp();
   const nowMs = useNowMs();
+  const [wakeTick, setWakeTick] = useState(0);
+  const localNotifiedIdsRef = React.useRef<Set<string>>(new Set());
 
   const alarmStations = useMemo(() => {
+    const checkMs = Math.max(nowMs, Date.now());
     return stations.filter((st) => {
       if (st.alarmAcknowledged) return false;
       if (st.status !== 'RUNNING' && st.status !== 'COMPLETED') return false;
-      return getStationTimerState(st, nowMs).isTimeCompleted;
+      return getStationTimerState(st, checkMs).isTimeCompleted;
     });
-  }, [stations, nowMs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stations, nowMs, wakeTick]);
 
+  // Schedule an exact one-shot timeout for the earliest upcoming station completion
+  // so hidden/throttled tabs wake right at completion time.
   useEffect(() => {
+    if (!staffProfile) return;
+    const now = Date.now();
+    let earliestEndMs = Infinity;
+    for (const st of stations) {
+      if (st.alarmAcknowledged) continue;
+      if (st.status !== 'RUNNING' || st.isUnlimited || st.bookedDurationMinutes <= 0 || st.startedAtMs <= 0) {
+        continue;
+      }
+      const endMs =
+        st.startedAtMs +
+        (st.accumulatedPausedMs || 0) +
+        (st.bookedDurationMinutes + CRASH_BUFFER_MINUTES) * 60000;
+      if (endMs > now && endMs < earliestEndMs) {
+        earliestEndMs = endMs;
+      }
+    }
+    if (!Number.isFinite(earliestEndMs)) return;
+    const delay = Math.max(500, Math.min(earliestEndMs - now + 150, 2147483647));
+    const timer = window.setTimeout(() => {
+      setWakeTick((t) => t + 1);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [staffProfile, stations, wakeTick]);
+
+  // Play loud hybrid siren + fire local Service Worker fallback notification if tab is hidden
+  useEffect(() => {
+    const activeIds = new Set(alarmStations.map((s) => s.id));
+    for (const id of Array.from(localNotifiedIdsRef.current)) {
+      if (!activeIds.has(id)) {
+        localNotifiedIdsRef.current.delete(id);
+      }
+    }
+
     if (staffProfile && isAdminView && adminSettings.alarmSoundEnabled && alarmStations.length > 0) {
       alarmAudio.start();
     } else {
       alarmAudio.stop();
     }
+
+    if (
+      staffProfile &&
+      alarmStations.length > 0 &&
+      typeof document !== 'undefined' &&
+      document.hidden &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted' &&
+      'serviceWorker' in navigator
+    ) {
+      void navigator.serviceWorker.ready
+        .then((reg) => {
+          for (const st of alarmStations) {
+            if (localNotifiedIdsRef.current.has(st.id)) continue;
+            localNotifiedIdsRef.current.add(st.id);
+            const bk = bookings.find((b) => b.id === st.currentBookingId);
+            const notifOptions: NotificationOptions & {
+              renotify?: boolean;
+              vibrate?: number[];
+            } = {
+              body: `${bk?.customerName || 'Customer'} (${st.selectedGameName || 'Session'}) — Time completed!`,
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              tag: `agz-local-${st.id}-${Date.now()}`,
+              renotify: true,
+              requireInteraction: true,
+              silent: false,
+              vibrate: [800, 150, 800, 150, 1000, 150, 800],
+              data: { stationId: st.id, url: '/#admin' },
+            };
+            void reg.showNotification(`TIME COMPLETED: ${st.name}`, notifOptions);
+          }
+        })
+        .catch(() => undefined);
+    }
+
     return () => alarmAudio.stop();
-  }, [staffProfile, isAdminView, adminSettings.alarmSoundEnabled, alarmStations.length]);
+  }, [staffProfile, isAdminView, adminSettings.alarmSoundEnabled, alarmStations, bookings]);
 
   if (!staffProfile || alarmStations.length === 0) return null;
 
@@ -148,6 +231,7 @@ const AdminAlarmBanner: React.FC<{ onGoToPos: (stationId?: string) => void }> = 
               <button
                 onClick={() => {
                   void acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role);
+                  void ackServerStationAlarm(st.id);
                   onGoToPos(st.id);
                 }}
                 className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-bold shadow-sm"
@@ -155,9 +239,10 @@ const AdminAlarmBanner: React.FC<{ onGoToPos: (stationId?: string) => void }> = 
                 Checkout in POS
               </button>
               <button
-                onClick={() =>
-                  acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role)
-                }
+                onClick={() => {
+                  void acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role);
+                  void ackServerStationAlarm(st.id);
+                }}
                 className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold shadow-sm"
               >
                 <BellOff className="w-3.5 h-3.5" />
@@ -185,6 +270,9 @@ export const AdminPortal: React.FC = () => {
     setActiveTheme,
     publicSettings,
     setIsAdminView,
+    stations,
+    stationsLoaded,
+    bookings,
     allMemberPlayRequests,
   } = useApp();
 
@@ -196,6 +284,20 @@ export const AdminPortal: React.FC = () => {
   const [activeTab, setActiveTab] = useState<PermissionKey>('dashboard');
   const [targetPosStationId, setTargetPosStationId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [alertsModalOpen, setAlertsModalOpen] = useState(false);
+  const [pushArmed, setPushArmed] = useState<boolean | null>(null);
+  const lastSyncSigRef = React.useRef('');
+  const latestAlarmItemsRef = React.useRef<
+    Array<{
+      stationId: string;
+      stationName: string;
+      customerName: string;
+      gameName: string;
+      alarmAtMs: number;
+      acknowledged: boolean;
+    }>
+  >([]);
+  const prevPendingIdsRef = React.useRef<Set<string> | null>(null);
 
   const [authMode, setAuthMode] = useState<'LOGIN' | 'FIRST_SETUP'>('LOGIN');
   const [usernameInput, setUsernameInput] = useState('');
@@ -211,6 +313,121 @@ export const AdminPortal: React.FC = () => {
       window.removeEventListener('touchstart', unlock);
     };
   }, []);
+
+  // Listen for Service Worker notification taps to open that exact station in POS
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; stationId?: string } | null;
+      if (data?.type === 'AGZ_NOTIFICATION_CLICK') {
+        if (data.stationId) {
+          setTargetPosStationId(data.stationId);
+          setActiveTab('pos');
+        } else {
+          setActiveTab('stations');
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, []);
+
+  // Ensure granted push subscription stays synced with backend across reloads & server restarts
+  useEffect(() => {
+    if (!staffProfile) {
+      setPushArmed(null);
+      return;
+    }
+    let cancelled = false;
+    const syncSub = () => {
+      void ensurePushSubscriptionSynced().then((armed) => {
+        if (!cancelled) setPushArmed(armed);
+      });
+    };
+    syncSub();
+    const onVisible = () => {
+      if (!document.hidden) syncSub();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [staffProfile]);
+
+  // Sync active station countdown end-times to backend push scheduler immediately (0ms debounce)
+  // gated behind stationsLoaded so empty defaults never wipe live server alarms.
+  useEffect(() => {
+    if (!staffProfile || !stationsLoaded) return;
+    const items = stations
+      .filter(
+        (st) =>
+          (st.status === 'RUNNING' || st.status === 'COMPLETED') &&
+          !st.isUnlimited &&
+          st.bookedDurationMinutes > 0 &&
+          st.startedAtMs > 0
+      )
+      .map((st) => {
+        const bk = bookings.find((b) => b.id === st.currentBookingId);
+        const alarmAtMs =
+          st.startedAtMs +
+          (st.accumulatedPausedMs || 0) +
+          (st.bookedDurationMinutes + CRASH_BUFFER_MINUTES) * 60000;
+        return {
+          stationId: st.id,
+          stationName: st.name,
+          customerName: bk?.customerName || 'Customer',
+          gameName: st.selectedGameName || '',
+          alarmAtMs,
+          acknowledged: Boolean(st.alarmAcknowledged),
+        };
+      });
+
+    latestAlarmItemsRef.current = items;
+    const sig = JSON.stringify(items);
+    if (sig === lastSyncSigRef.current) return;
+    lastSyncSigRef.current = sig;
+
+    void syncScheduledAlarmsToServer(items, true);
+  }, [staffProfile, stationsLoaded, stations, bookings]);
+
+  // Flush latest scheduled alarms with keepalive right when switching tabs or closing Chrome
+  useEffect(() => {
+    if (!staffProfile || !stationsLoaded) return;
+    const flushOnLeave = () => {
+      void syncScheduledAlarmsToServer(latestAlarmItemsRef.current, true);
+    };
+    const onVisibility = () => {
+      if (document.hidden) flushOnLeave();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushOnLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushOnLeave);
+    };
+  }, [staffProfile, stationsLoaded]);
+
+  // Push immediate alert when a new Member Play Request arrives
+  useEffect(() => {
+    if (!staffProfile) return;
+    const pending = allMemberPlayRequests.filter((r) => r.status === 'PENDING');
+    const pendingIds = new Set(pending.map((r) => r.id));
+    if (prevPendingIdsRef.current === null) {
+      prevPendingIdsRef.current = pendingIds;
+      return;
+    }
+    for (const req of pending) {
+      if (!prevPendingIdsRef.current.has(req.id)) {
+        void sendImmediateEventPush({
+          title: `New Member Play Request: ${req.memberName}`,
+          body: `Requested ${req.requestedMinutes} min — Tap to assign a station in POS.`,
+          tag: `agz-req-${req.id}`,
+        });
+      }
+    }
+    prevPendingIdsRef.current = pendingIds;
+  }, [staffProfile, allMemberPlayRequests]);
 
   const openPosForStation = (stationId?: string) => {
     if (stationId) {
@@ -593,12 +810,25 @@ export const AdminPortal: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => alarmAudio.test()}
-                title="Test Loud Alarm & Vibration"
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold active:scale-95 whitespace-nowrap"
+                onClick={() => {
+                  alarmAudio.unlock();
+                  setAlertsModalOpen(true);
+                }}
+                title="iPhone Vibration & Background Alerts"
+                className="relative min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold active:scale-95 whitespace-nowrap"
               >
                 <Volume2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Alarm Test</span>
+                <span>Alerts</span>
+                {pushArmed !== null && (
+                  <span
+                    aria-label={pushArmed ? 'Push alerts active' : 'Push alerts not enabled'}
+                    className={`w-2 h-2 rounded-full ${
+                      pushArmed
+                        ? 'bg-emerald-500 ring-2 ring-emerald-200'
+                        : 'bg-amber-500 animate-pulse ring-2 ring-amber-200'
+                    }`}
+                  />
+                )}
               </button>
 
               <div className="hidden sm:block text-right">
@@ -734,6 +964,13 @@ export const AdminPortal: React.FC = () => {
           </button>
         </div>
       </nav>
+
+      {alertsModalOpen && (
+        <PhoneAlertsModal
+          onClose={() => setAlertsModalOpen(false)}
+          onStatusChange={(armed) => setPushArmed(armed)}
+        />
+      )}
     </div>
   );
 };

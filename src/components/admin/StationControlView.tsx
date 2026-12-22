@@ -29,6 +29,7 @@ import {
   getStationTimerState,
 } from '../../lib/utils';
 import { CRASH_BUFFER_MINUTES } from '../../lib/defaults';
+import { ackServerStationAlarm } from '../../lib/pushNotifications';
 
 export const StationControlView: React.FC<{ onGoToPos: (stationId?: string) => void }> = ({
   onGoToPos,
@@ -226,11 +227,12 @@ export const StationControlView: React.FC<{ onGoToPos: (stationId?: string) => v
               <div className="space-y-2">
                 {isTimeCompleted && !st.alarmAcknowledged && staffProfile && (
                   <button
-                    onClick={() =>
-                      handleAction(() =>
+                    onClick={() => {
+                      void ackServerStationAlarm(st.id);
+                      void handleAction(() =>
                         acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role)
-                      )
-                    }
+                      );
+                    }}
                     className="w-full flex items-center justify-center gap-2 py-2.5 min-h-[44px] px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold animate-pulse"
                   >
                     <BellOff className="w-4 h-4" />

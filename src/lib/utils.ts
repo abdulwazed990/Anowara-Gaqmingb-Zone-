@@ -275,12 +275,82 @@ export async function compressImageFileToDataUrl(
   });
 }
 
+function createLoudSirenWavUrl(): string | null {
+  try {
+    const sampleRate = 22050;
+    const durationSec = 1.6;
+    const numSamples = Math.floor(sampleRate * durationSec);
+    const dataSize = numSamples * 2;
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
+
+    const writeStr = (off: number, str: string) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+    };
+
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataSize, true);
+
+    const freqs = [980, 1480, 980, 1480];
+    const segLen = numSamples / freqs.length;
+
+    for (let i = 0; i < numSamples; i++) {
+      const segIdx = Math.min(freqs.length - 1, Math.floor(i / segLen));
+      const localPos = (i - segIdx * segLen) / segLen;
+      // Sharp envelope with small gap between tones
+      const env = localPos < 0.04 ? localPos / 0.04 : localPos > 0.88 ? 0 : 1;
+      const t = i / sampleRate;
+      const f = freqs[segIdx];
+      // Blend square-ish wave + harmonic for maximum phone speaker penetration
+      const w1 = Math.sin(2 * Math.PI * f * t);
+      const w2 = Math.sin(2 * Math.PI * f * 1.5 * t) * 0.45;
+      const clipped = Math.max(-1, Math.min(1, (w1 * 1.5 + w2) * 0.85));
+      view.setInt16(44 + i * 2, Math.round(clipped * env * 32000), true);
+    }
+
+    const blob = new Blob([buffer], { type: 'audio/wav' });
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
 class AlarmSoundManager {
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
+  private audioEl: HTMLAudioElement | null = null;
+  private wavUrl: string | null = null;
   private intervalId: number | null = null;
+  private active = false;
   private unlocked = false;
+  private listenersAttached = false;
+
+  private ensureAudioElement(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (!this.audioEl) {
+      this.wavUrl = createLoudSirenWavUrl();
+      if (!this.wavUrl) return null;
+      const el = new Audio(this.wavUrl);
+      el.loop = true;
+      el.preload = 'auto';
+      el.volume = 1.0;
+      (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+      this.audioEl = el;
+    }
+    return this.audioEl;
+  }
 
   private ensureContext(): AudioContext | null {
     try {
@@ -302,9 +372,15 @@ class AlarmSoundManager {
 
         this.compressor.connect(this.masterGain);
         this.masterGain.connect(this.ctx.destination);
+
+        this.ctx.onstatechange = () => {
+          if (this.active && this.ctx?.state === 'suspended') {
+            void this.ctx.resume().catch(() => undefined);
+          }
+        };
       }
       if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+        void this.ctx.resume().catch(() => undefined);
       }
       return this.ctx;
     } catch {
@@ -312,40 +388,108 @@ class AlarmSoundManager {
     }
   }
 
+  private attachLifecycleListeners(): void {
+    if (this.listenersAttached || typeof window === 'undefined') return;
+    this.listenersAttached = true;
+    const resumeIfActive = () => {
+      if (!this.active) return;
+      const ctx = this.ensureContext();
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined);
+      }
+      const el = this.ensureAudioElement();
+      if (el && el.paused) {
+        void el.play().catch(() => undefined);
+      }
+    };
+    document.addEventListener('visibilitychange', resumeIfActive);
+    window.addEventListener('focus', resumeIfActive);
+  }
+
   public unlock(): void {
+    this.attachLifecycleListeners();
     if (this.unlocked && this.ctx?.state === 'running') return;
     const ctx = this.ensureContext();
-    if (!ctx) return;
-    try {
-      // Silent 1-sample buffer unlock required by iOS Safari / Chrome
-      const buffer = ctx.createBuffer(1, 1, 22050);
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      source.start(0);
-      this.unlocked = true;
-    } catch {
-      // Ignore if browser rejects unlock
+    if (ctx) {
+      try {
+        const buffer = ctx.createBuffer(1, 1, 22050);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        source.start(0);
+        this.unlocked = true;
+      } catch {
+        // Ignore if browser rejects unlock
+      }
+    }
+    const el = this.ensureAudioElement();
+    if (el && !this.active) {
+      // Prime HTML audio element silently on user gesture so background tabs can play it
+      const prevVol = el.volume;
+      el.volume = 0;
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (!this.active) {
+            el.pause();
+            el.currentTime = 0;
+          }
+          el.volume = prevVol;
+        }).catch(() => {
+          el.volume = prevVol;
+        });
+      } else {
+        el.volume = prevVol;
+      }
     }
   }
 
   public start(): void {
+    this.attachLifecycleListeners();
+    this.active = true;
+    const el = this.ensureAudioElement();
+    if (el) {
+      el.volume = 1.0;
+      void el.play().catch(() => undefined);
+    }
     if (this.intervalId !== null) return;
     this.playSirenAndVibrate();
     this.intervalId = window.setInterval(() => {
-      this.playSirenAndVibrate();
-    }, 1650);
+      if (this.active) {
+        this.playSirenAndVibrate();
+      }
+    }, 1600);
   }
 
   public test(): void {
     this.unlock();
     this.playSirenAndVibrate();
+    const el = this.ensureAudioElement();
+    if (el && !this.active) {
+      el.loop = false;
+      el.currentTime = 0;
+      el.volume = 1.0;
+      void el.play().catch(() => undefined);
+      el.onended = () => {
+        el.loop = true;
+        el.onended = null;
+      };
+    }
   }
 
   public stop(): void {
+    this.active = false;
     if (this.intervalId !== null) {
       window.clearInterval(this.intervalId);
       this.intervalId = null;
+    }
+    if (this.audioEl) {
+      try {
+        this.audioEl.pause();
+        this.audioEl.currentTime = 0;
+      } catch {
+        // Ignore pause errors
+      }
     }
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -359,10 +503,10 @@ class AlarmSoundManager {
   private playSirenAndVibrate(): void {
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate([450, 120, 450, 120, 650]);
+        navigator.vibrate([700, 150, 700, 150, 900]);
       }
     } catch {
-      // Vibration unsupported (e.g., iOS Safari)
+      // Vibration unsupported (e.g., iOS Safari browser tab)
     }
 
     const ctx = this.ensureContext();
@@ -377,7 +521,6 @@ class AlarmSoundManager {
         const startAt = now + idx * step;
         const stopAt = startAt + step - 0.02;
 
-        // Primary piercing square tone
         const oscSquare = ctx.createOscillator();
         const gainSquare = ctx.createGain();
         oscSquare.type = 'square';
@@ -391,7 +534,6 @@ class AlarmSoundManager {
         oscSquare.start(startAt);
         oscSquare.stop(stopAt + 0.01);
 
-        // Secondary sawtooth harmonic for extra phone-speaker loudness
         const oscSaw = ctx.createOscillator();
         const gainSaw = ctx.createGain();
         oscSaw.type = 'sawtooth';

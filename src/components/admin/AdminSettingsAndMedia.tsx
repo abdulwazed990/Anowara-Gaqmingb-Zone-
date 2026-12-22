@@ -31,6 +31,7 @@ import type {
   StaffRole,
 } from '../../types';
 import { SafeImage } from '../SafeImage';
+import { PhoneAlertsCard } from './PhoneAlertsSetup';
 
 export const AdminSettingsAndMedia: React.FC<{
   section: 'MEDIA' | 'WEBSITE_SETTINGS' | 'STAFF' | 'LOGS' | 'ADMIN_SETTINGS';
@@ -864,6 +865,18 @@ export const AdminSettingsAndMedia: React.FC<{
               Save Admin Policies
             </button>
           </form>
+
+          <div className="theme-surface border theme-border rounded-xl p-6 space-y-4 shadow-sm">
+            <div>
+              <h2 className="font-display font-bold text-lg text-slate-900">
+                iPhone 15 Plus Vibration &amp; Background Notifications
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Chrome bondho ba screen lock thakleo station timer sesh hole phone vibrate &amp; ring hobe.
+              </p>
+            </div>
+            <PhoneAlertsCard />
+          </div>
 
           <div className="theme-surface border theme-border rounded-xl p-6 space-y-4 shadow-sm">
             <div>

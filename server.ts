@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import type { Express, NextFunction, Request, Response } from 'express';
+import { registerPushRoutes } from './server/pushService.ts';
 import {
   ADMIN_OWNER_USERNAME,
   ALL_PERMISSIONS,
@@ -796,6 +797,9 @@ export async function createApp(): Promise<Express> {
     maxAge: '365d',
     immutable: true,
   }));
+
+  // Background Web Push notifications (iPhone 15 Plus Home Screen & Android)
+  registerPushRoutes(app);
 
   // Public health/status + admin credential setup check
   app.get('/api/admin/status', (_req, res) => {
