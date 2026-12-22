@@ -277,14 +277,69 @@ export async function compressImageFileToDataUrl(
 
 class AlarmSoundManager {
   private ctx: AudioContext | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
   private intervalId: number | null = null;
+  private unlocked = false;
+
+  private ensureContext(): AudioContext | null {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!this.ctx) {
+        this.ctx = new AudioCtx();
+        this.compressor = this.ctx.createDynamicsCompressor();
+        this.compressor.threshold.setValueAtTime(-18, this.ctx.currentTime);
+        this.compressor.knee.setValueAtTime(12, this.ctx.currentTime);
+        this.compressor.ratio.setValueAtTime(12, this.ctx.currentTime);
+        this.compressor.attack.setValueAtTime(0.003, this.ctx.currentTime);
+        this.compressor.release.setValueAtTime(0.15, this.ctx.currentTime);
+
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+
+        this.compressor.connect(this.masterGain);
+        this.masterGain.connect(this.ctx.destination);
+      }
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      return this.ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  public unlock(): void {
+    if (this.unlocked && this.ctx?.state === 'running') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    try {
+      // Silent 1-sample buffer unlock required by iOS Safari / Chrome
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+      this.unlocked = true;
+    } catch {
+      // Ignore if browser rejects unlock
+    }
+  }
 
   public start(): void {
     if (this.intervalId !== null) return;
-    this.playChime();
+    this.playSirenAndVibrate();
     this.intervalId = window.setInterval(() => {
-      this.playChime();
-    }, 2400);
+      this.playSirenAndVibrate();
+    }, 1650);
+  }
+
+  public test(): void {
+    this.unlock();
+    this.playSirenAndVibrate();
   }
 
   public stop(): void {
@@ -292,33 +347,63 @@ class AlarmSoundManager {
       window.clearInterval(this.intervalId);
       this.intervalId = null;
     }
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(0);
+      }
+    } catch {
+      // Ignore vibration cancel errors
+    }
   }
 
-  private playChime(): void {
+  private playSirenAndVibrate(): void {
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!this.ctx) {
-        this.ctx = new AudioCtx();
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([450, 120, 450, 120, 650]);
       }
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
-      }
-      const now = this.ctx.currentTime;
-      const tones = [880, 1174.66, 880];
+    } catch {
+      // Vibration unsupported (e.g., iOS Safari)
+    }
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.compressor) return;
+
+    try {
+      const now = ctx.currentTime;
+      const tones = [980, 1480, 980, 1480];
+      const step = 0.24;
+
       tones.forEach((freq, idx) => {
-        if (!this.ctx) return;
-        const osc = this.ctx.createOscillator();
-        const gain = this.ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, now + idx * 0.22);
-        gain.gain.setValueAtTime(0.001, now + idx * 0.22);
-        gain.gain.exponentialRampToValueAtTime(0.22, now + idx * 0.22 + 0.03);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.22 + 0.2);
-        osc.connect(gain);
-        gain.connect(this.ctx.destination);
-        osc.start(now + idx * 0.22);
-        osc.stop(now + idx * 0.22 + 0.21);
+        const startAt = now + idx * step;
+        const stopAt = startAt + step - 0.02;
+
+        // Primary piercing square tone
+        const oscSquare = ctx.createOscillator();
+        const gainSquare = ctx.createGain();
+        oscSquare.type = 'square';
+        oscSquare.frequency.setValueAtTime(freq, startAt);
+        gainSquare.gain.setValueAtTime(0.001, startAt);
+        gainSquare.gain.exponentialRampToValueAtTime(0.85, startAt + 0.015);
+        gainSquare.gain.setValueAtTime(0.8, stopAt - 0.03);
+        gainSquare.gain.exponentialRampToValueAtTime(0.001, stopAt);
+        oscSquare.connect(gainSquare);
+        gainSquare.connect(this.compressor!);
+        oscSquare.start(startAt);
+        oscSquare.stop(stopAt + 0.01);
+
+        // Secondary sawtooth harmonic for extra phone-speaker loudness
+        const oscSaw = ctx.createOscillator();
+        const gainSaw = ctx.createGain();
+        oscSaw.type = 'sawtooth';
+        oscSaw.frequency.setValueAtTime(freq * 1.5, startAt);
+        gainSaw.gain.setValueAtTime(0.001, startAt);
+        gainSaw.gain.exponentialRampToValueAtTime(0.45, startAt + 0.015);
+        gainSaw.gain.setValueAtTime(0.4, stopAt - 0.03);
+        gainSaw.gain.exponentialRampToValueAtTime(0.001, stopAt);
+        oscSaw.connect(gainSaw);
+        gainSaw.connect(this.compressor!);
+        oscSaw.start(startAt);
+        oscSaw.stop(stopAt + 0.01);
       });
     } catch {
       // Audio playback blocked before user interaction

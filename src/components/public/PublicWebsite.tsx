@@ -743,7 +743,7 @@ export const PublicWebsite: React.FC = () => {
                   Transparent Per-Station Timing
                 </div>
                 <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                  Server-backed timers track exact active minutes with clear printed tokens and itemized bills.
+                  Server-backed timers track exact active minutes with clear digital tokens and itemized bills.
                 </p>
               </div>
               <div className="border-t theme-border pt-4">

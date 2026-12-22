@@ -3329,7 +3329,7 @@ export async function saveAdminSettingsRecord(settings: Partial<AdminSettings>):
     'UPDATE_ADMIN_SETTINGS',
     'settings',
     'admin',
-    'Updated billing, alarm, and printer policies.'
+    'Updated billing and alarm policies.'
   );
 }
 

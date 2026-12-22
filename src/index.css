@@ -153,84 +153,38 @@
   background: var(--theme-accent);
 }
 
-/* Thermal (58mm / 80mm) & A4 Print Stylesheet */
-@media print {
-  @page {
-    margin: 1.5mm;
-    size: auto;
-  }
+/* Mobile & iPhone safe-area and touch optimizations */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
 
-  html,
-  body {
-    background: #ffffff !important;
-    color: #000000 !important;
-    height: auto !important;
-    min-height: 0 !important;
-    margin: 0 !important;
-    padding: 0 !important;
-  }
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
 
-  /* When direct POS receipt portal is mounted, hide the entire SPA root so no blank pages print */
-  body:has(.portal-print-root) > *:not(.portal-print-root) {
-    display: none !important;
-  }
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
 
-  body:not(:has(.portal-print-root)) * {
-    visibility: hidden !important;
-  }
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
 
-  body:not(:has(.portal-print-root)) .print-root,
-  body:not(:has(.portal-print-root)) .print-root * {
-    visibility: visible !important;
-  }
+html,
+body {
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
 
-  .print-root {
-    position: absolute !important;
-    left: 0 !important;
-    top: 0 !important;
-    width: 100% !important;
-    opacity: 1 !important;
-    background: #ffffff !important;
-    color: #000000 !important;
-    box-shadow: none !important;
-    border: none !important;
-    padding: 0 !important;
-    margin: 0 !important;
-  }
+.overflow-x-auto,
+.overflow-y-auto {
+  -webkit-overflow-scrolling: touch;
+}
 
-  .portal-print-root {
-    position: static !important;
-    display: block !important;
-    visibility: visible !important;
-    opacity: 1 !important;
-    left: auto !important;
-    top: auto !important;
-    padding: 1.5mm 2mm !important;
-    margin: 0 !important;
-  }
-
-  .print-58mm {
-    width: 54mm !important;
-    max-width: 54mm !important;
-    font-size: 9.5px !important;
-    line-height: 1.2 !important;
-  }
-
-  .print-80mm {
-    width: 72mm !important;
-    max-width: 72mm !important;
-    font-size: 10px !important;
-    line-height: 1.25 !important;
-  }
-
-  .print-a4 {
-    width: 190mm !important;
-    max-width: 190mm !important;
-    font-size: 11px !important;
-    line-height: 1.35 !important;
-  }
-
-  .no-print {
-    display: none !important;
+@media (max-width: 768px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
   }
 }

@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -17,7 +16,6 @@ import {
   Phone,
   Play,
   Plus,
-  Printer,
   Search,
   ShieldCheck,
   ShoppingBag,
@@ -53,7 +51,6 @@ import {
   formatBDT,
   formatClockTime,
   formatCountdownMs,
-  formatDateTime,
   formatDurationText,
   getStationTimerState,
   getTodayDateStr,
@@ -61,12 +58,8 @@ import {
 } from '../../lib/utils';
 import { CRASH_BUFFER_MINUTES } from '../../lib/defaults';
 import type {
-  Booking,
-  DailyReportSnapshot,
   Game,
-  Invoice,
   MemberPlayRequest,
-  PosCheckoutMeta,
   Product,
 } from '../../types';
 
@@ -81,12 +74,15 @@ interface StagedGameOrder {
   price: number;
 }
 
-type AutoPrintPayload =
-  | { kind: 'INVOICE'; invoice: Invoice; checkoutMeta?: PosCheckoutMeta }
-  | { kind: 'TOKEN'; booking: Booking }
-  | { kind: 'DAY_CLOSE'; report: DailyReportSnapshot };
+export interface PosTerminalProps {
+  initialStationId?: string | null;
+  onConsumeInitialStation?: () => void;
+}
 
-export const PosTerminal: React.FC = () => {
+export const PosTerminal: React.FC<PosTerminalProps> = ({
+  initialStationId,
+  onConsumeInitialStation,
+}) => {
   const {
     stations,
     games,
@@ -106,7 +102,9 @@ export const PosTerminal: React.FC = () => {
 
   const todayDate = getTodayDateStr();
   const [posStep, setPosStep] = useState<'ORDER' | 'CASHBACK'>('ORDER');
-  const [selectedStationId, setSelectedStationId] = useState(stations[0]?.id || 'station_01');
+  const [selectedStationId, setSelectedStationId] = useState(
+    initialStationId || stations[0]?.id || 'station_01'
+  );
 
   // Daily Start / End Date Shift states
   const [openingCashInput, setOpeningCashInput] = useState(
@@ -161,11 +159,24 @@ export const PosTerminal: React.FC = () => {
   const [memberPlayStationId, setMemberPlayStationId] = useState('');
   const [memberPlayMinutes, setMemberPlayMinutes] = useState(60);
 
-  // Direct auto-print payload (renders off-screen .print-root & prints with NO preview popup)
-  const [autoPrintPayload, setAutoPrintPayload] = useState<AutoPrintPayload | null>(null);
-
   const phoneInputRef = useRef<HTMLInputElement>(null);
   const cashInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!initialStationId) return;
+    const match = stations.find((s) => s.id === initialStationId);
+    if (match) {
+      setSelectedStationId(match.id);
+      setPosStep('ORDER');
+      setIncludeActiveStationBill(true);
+      setKeepStationRunningOnFoodCheckout(true);
+      setIncludeNewGameInBill(true);
+      setShowMoveStationPicker(false);
+      setConfirmFinishEarly(false);
+      setPosError('');
+      onConsumeInitialStation?.();
+    }
+  }, [initialStationId, stations, onConsumeInitialStation]);
 
   useEffect(() => {
     if (posStep === 'CASHBACK') {
@@ -175,25 +186,6 @@ export const PosTerminal: React.FC = () => {
       return () => window.clearTimeout(id);
     }
   }, [posStep]);
-
-  useEffect(() => {
-    if (!autoPrintPayload) return;
-    const printTimer = window.setTimeout(() => {
-      window.print();
-    }, 60);
-    const handleAfterPrint = () => {
-      setAutoPrintPayload(null);
-    };
-    window.addEventListener('afterprint', handleAfterPrint);
-    const fallbackClear = window.setTimeout(() => {
-      setAutoPrintPayload(null);
-    }, 4000);
-    return () => {
-      window.clearTimeout(printTimer);
-      window.clearTimeout(fallbackClear);
-      window.removeEventListener('afterprint', handleAfterPrint);
-    };
-  }, [autoPrintPayload]);
 
   const selectedStation = useMemo(
     () => stations.find((s) => s.id === selectedStationId) || stations[0],
@@ -511,7 +503,6 @@ export const PosTerminal: React.FC = () => {
           false
         )} cut · ${formatDurationText(newRemainingMinutes, false)} remaining).`
       );
-      setAutoPrintPayload({ kind: 'TOKEN', booking });
     } catch (err) {
       setPosError(err instanceof Error ? err.message : 'Could not accept play request.');
     } finally {
@@ -625,7 +616,7 @@ export const PosTerminal: React.FC = () => {
     setPosMessage('');
     setBusy(true);
     try {
-      const { booking, newRemainingMinutes } = await adminStartMemberWalkInSession({
+      const { newRemainingMinutes } = await adminStartMemberWalkInSession({
         memberId: matchedMember.id,
         stationId: targetStation.id,
         gameId: selectedGameObj.id,
@@ -642,7 +633,6 @@ export const PosTerminal: React.FC = () => {
           false
         )} cut · ${formatDurationText(newRemainingMinutes, false)} left.`
       );
-      setAutoPrintPayload({ kind: 'TOKEN', booking });
     } catch (err) {
       setPosError(err instanceof Error ? err.message : 'Could not start member hour session.');
     } finally {
@@ -767,7 +757,6 @@ export const PosTerminal: React.FC = () => {
       setPosMessage(
         `End Date complete for ${todayDate}! Net Sales: ${formatBDT(snap.netSales)} | Closing Cash: ${formatBDT(actualCash)}.`
       );
-      setAutoPrintPayload({ kind: 'DAY_CLOSE', report: snap });
     } catch (err) {
       setPosError(err instanceof Error ? err.message : 'Could not close daily POS.');
     } finally {
@@ -836,7 +825,7 @@ export const PosTerminal: React.FC = () => {
     goToCashbackScreen();
   };
 
-  const handleConfirmAndAutoPrint = async () => {
+  const handleConfirmCheckout = async () => {
     if (!staffProfile) return;
     setPosError('');
     setPosMessage('');
@@ -902,11 +891,10 @@ export const PosTerminal: React.FC = () => {
           ? `Added to ${invoice.invoiceNumber} (Session Total: ${formatBDT(
               invoice.grandTotal
             )}) · Cashback: ${formatBDT(cashbackReturn)}`
-          : `Bill ${invoice.invoiceNumber} Printed! Cashback Returned: ${formatBDT(
+          : `Bill ${invoice.invoiceNumber} Saved! Cashback Returned: ${formatBDT(
               cashbackReturn
             )}`
       );
-      setAutoPrintPayload({ kind: 'INVOICE', invoice, checkoutMeta });
       if (startGameSessionPayload && checkoutStation) {
         const nextFree = stations.find((s) => {
           if (s.id === checkoutStation.id) return false;
@@ -924,13 +912,6 @@ export const PosTerminal: React.FC = () => {
       setBusy(false);
     }
   };
-
-  const receiptSizeClass =
-    adminSettings.defaultPaperSize === '58mm'
-      ? 'print-58mm max-w-[54mm]'
-      : adminSettings.defaultPaperSize === '80mm'
-      ? 'print-80mm max-w-[72mm]'
-      : 'print-a4 max-w-[190mm]';
 
   const totalCombinedCount =
     cart.reduce((s, c) => s + c.quantity, 0) + (gamingChargeForCheckout > 0 ? 1 : 0);
@@ -969,7 +950,7 @@ export const PosTerminal: React.FC = () => {
                 : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
-            2. Cashback &amp; Auto Print
+            2. Cashback &amp; Save Bill
             <span className="font-mono px-1.5 py-0.5 rounded bg-slate-900/10 text-[11px]">
               {formatBDT(netPayable)}
             </span>
@@ -1103,15 +1084,15 @@ export const PosTerminal: React.FC = () => {
                 disabled={busy}
                 className="flex-1 py-2 px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold whitespace-nowrap"
               >
-                End Date &amp; Print Summary
+                End Date &amp; Save Summary
               </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* Station Selector Strip */}
-      <div className="flex flex-wrap items-center gap-1.5 theme-surface border theme-border rounded-lg p-1.5 shadow-sm">
+      {/* Station Selector Strip (horizontally scrollable on iPhone) */}
+      <div className="flex flex-nowrap overflow-x-auto sm:flex-wrap items-center gap-1.5 theme-surface border theme-border rounded-lg p-1.5 shadow-sm">
         {stations.map((st) => {
           const stTimer = getStationTimerState(st, nowMs);
           const stExpired = st.status === 'RUNNING' && !st.isUnlimited && stTimer.isTimeCompleted;
@@ -1128,9 +1109,9 @@ export const PosTerminal: React.FC = () => {
               key={st.id}
               type="button"
               onClick={() => handleSelectStation(st.id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+              className={`min-h-[38px] px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 selectedStationId === st.id
-                  ? 'theme-accent-bg'
+                  ? 'theme-accent-bg shadow-sm'
                   : isFull
                   ? 'text-red-700 bg-red-50/60 hover:bg-red-100'
                   : st.status === 'MAINTENANCE'
@@ -1994,18 +1975,6 @@ export const PosTerminal: React.FC = () => {
                           Stop
                         </button>
                       )}
-                      {activeBooking && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAutoPrintPayload({ kind: 'TOKEN', booking: activeBooking })
-                          }
-                          className="ml-auto flex items-center gap-1.5 py-1.5 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          Auto Print Token
-                        </button>
-                      )}
                     </div>
 
                     {showMoveStationPicker && (
@@ -2312,7 +2281,7 @@ export const PosTerminal: React.FC = () => {
                             activeAutoGame.durationMinutes,
                             activeAutoGame.isUnlimited
                           )}{' '}
-                          +{CRASH_BUFFER_MINUTES}m buffer ({activeAutoGame.durationMinutes + CRASH_BUFFER_MINUTES}m · Starts on Print)
+                          +{CRASH_BUFFER_MINUTES}m buffer ({activeAutoGame.durationMinutes + CRASH_BUFFER_MINUTES}m · Starts on Confirm)
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -2644,16 +2613,16 @@ export const PosTerminal: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Select Cash -> Instant Cashback -> Direct Auto Print Bill */}
-          <div className="lg:col-span-7 theme-surface border theme-border rounded-xl p-5 flex flex-col justify-between gap-5 shadow-sm">
+          {/* Right: Select Cash -> Instant Cashback -> Confirm & Save Bill */}
+          <div className="lg:col-span-7 theme-surface border theme-border rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-5 shadow-sm">
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b theme-border pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b theme-border pb-3">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                   <Banknote className="w-4 h-4 theme-accent-text" />
-                  Select Cash &amp; Auto Print Bill
+                  Select Cash &amp; Save Bill
                 </div>
                 <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                  Direct Print (No Preview)
+                  Digital Record Only
                 </span>
               </div>
 
@@ -2683,7 +2652,7 @@ export const PosTerminal: React.FC = () => {
                   )}
                 </div>
 
-                <div className="grid grid-cols-5 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {QUICK_CASH_NOTES.map((note) => {
                     const isActive = hasSelectedCash && selectedCashAmount === note;
                     return (
@@ -2727,7 +2696,7 @@ export const PosTerminal: React.FC = () => {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && subtotal > 0 && shortCashAmount === 0 && !busy) {
                         e.preventDefault();
-                        handleConfirmAndAutoPrint();
+                        handleConfirmCheckout();
                       }
                     }}
                     placeholder={`Type cash or select note (${formatBDT(netPayable)})`}
@@ -2787,192 +2756,20 @@ export const PosTerminal: React.FC = () => {
 
             <button
               type="button"
-              onClick={handleConfirmAndAutoPrint}
+              onClick={handleConfirmCheckout}
               disabled={busy || subtotal === 0 || shortCashAmount > 0}
               className="w-full py-4 px-5 rounded-xl theme-accent-bg disabled:opacity-50 text-base font-extrabold tracking-wide shadow-sm transition-colors flex items-center justify-center gap-2.5"
             >
-              <Printer className="w-5 h-5" />
+              <CheckCircle2 className="w-5 h-5" />
               <span>
                 {busy
-                  ? 'Printing Combined Bill...'
-                  : `Confirm & Auto Print Bill (${formatBDT(netPayable)})`}
+                  ? 'Saving Combined Bill...'
+                  : `Confirm & Save Bill (${formatBDT(netPayable)})`}
               </span>
             </button>
           </div>
         </div>
       )}
-
-      {/* Ultra-Compact Direct Portal Print Receipt (Minimal paper height, ZERO blank extra pages) */}
-      {autoPrintPayload &&
-        createPortal(
-          <div
-            aria-hidden="true"
-            className={`portal-print-root fixed -left-[9999px] top-0 pointer-events-none opacity-0 print-root bg-white text-slate-950 p-1.5 w-full font-mono text-[10px] leading-tight ${receiptSizeClass}`}
-          >
-            <div className="text-center border-b border-dashed border-slate-400 pb-1 mb-1">
-              <div className="font-bold text-[11px] uppercase">
-                {publicSettings.businessName || 'ANOWARA GAMING ZONE'}
-              </div>
-              {publicSettings.phone && (
-                <div className="text-[9px]">Tel: {publicSettings.phone}</div>
-              )}
-              <div className="font-bold text-[10px] uppercase">
-                {autoPrintPayload.kind === 'TOKEN'
-                  ? 'GAME TOKEN'
-                  : autoPrintPayload.kind === 'DAY_CLOSE'
-                  ? 'EOD CASH SUMMARY'
-                  : 'GAME + FOOD BILL'}
-              </div>
-            </div>
-
-            {autoPrintPayload.kind === 'DAY_CLOSE' && (
-              <div className="space-y-0.5 tabular-nums">
-                <div className="flex justify-between">
-                  <span>Date: {autoPrintPayload.report.businessDate}</span>
-                  <span>{autoPrintPayload.report.closingTime}</span>
-                </div>
-                <div className="border-t border-dashed border-slate-400 my-1 pt-1 space-y-0.5">
-                  <div className="flex justify-between">
-                    <span>Game Rev:</span>
-                    <span>{formatBDT(autoPrintPayload.report.totalGamingRevenue)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Food Rev:</span>
-                    <span>
-                      {formatBDT(
-                        autoPrintPayload.report.drinksRevenue +
-                          autoPrintPayload.report.snacksRevenue
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex justify-between font-bold">
-                    <span>Net Sales:</span>
-                    <span>{formatBDT(autoPrintPayload.report.netSales)}</span>
-                  </div>
-                </div>
-                <div className="border-t border-dashed border-slate-400 my-1 pt-1 space-y-0.5">
-                  <div className="flex justify-between">
-                    <span>Open + Cash:</span>
-                    <span>
-                      {formatBDT(
-                        autoPrintPayload.report.openingCash +
-                          autoPrintPayload.report.cashReceived
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Expenses:</span>
-                    <span>-{formatBDT(autoPrintPayload.report.totalExpenses)}</span>
-                  </div>
-                  <div className="flex justify-between font-bold">
-                    <span>Closing Cash:</span>
-                    <span>{formatBDT(autoPrintPayload.report.actualClosingCash)}</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {autoPrintPayload.kind === 'TOKEN' && (
-              <div className="space-y-0.5 tabular-nums">
-                <div className="flex justify-between font-bold">
-                  <span>{autoPrintPayload.booking.tokenNumber}</span>
-                  <span>Stn 0{autoPrintPayload.booking.stationNumber}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="truncate">{autoPrintPayload.booking.customerName}</span>
-                  <span>{autoPrintPayload.booking.gameName}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>
-                    Start:{' '}
-                    {autoPrintPayload.booking.startedAtMs
-                      ? formatClockTime(autoPrintPayload.booking.startedAtMs)
-                      : 'Now'}
-                  </span>
-                  <span>
-                    {autoPrintPayload.booking.isUnlimited
-                      ? 'Unlimited'
-                      : `${formatDurationText(autoPrintPayload.booking.durationMinutes, false)} (+${CRASH_BUFFER_MINUTES}m)`}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {autoPrintPayload.kind === 'INVOICE' && (
-              <div className="space-y-1 tabular-nums">
-                <div className="flex justify-between font-bold">
-                  <span>{autoPrintPayload.invoice.invoiceNumber}</span>
-                  <span>{formatClockTime(Date.now())}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="truncate">{autoPrintPayload.invoice.customerName}</span>
-                  {autoPrintPayload.invoice.customerPhone && (
-                    <span>{autoPrintPayload.invoice.customerPhone}</span>
-                  )}
-                </div>
-
-                <div className="border-t border-b border-dashed border-slate-400 py-1 my-1 space-y-0.5">
-                  {autoPrintPayload.invoice.items.map((item, idx) => (
-                    <div key={idx} className="flex justify-between gap-1">
-                      <span className="truncate">
-                        {item.name} x{item.qty}
-                      </span>
-                      <span className="shrink-0 font-semibold">{formatBDT(item.total)}</span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="space-y-0.5">
-                  <div className="flex justify-between">
-                    <span>
-                      Game {formatBDT(autoPrintPayload.invoice.gamingCharge)} + Food{' '}
-                      {formatBDT(autoPrintPayload.invoice.foodCharge)}
-                    </span>
-                    <span className="font-bold">
-                      Tot: {formatBDT(autoPrintPayload.invoice.grandTotal)}
-                    </span>
-                  </div>
-
-                  {autoPrintPayload.checkoutMeta?.isMergedSessionBill ? (
-                    <>
-                      <div className="flex justify-between">
-                        <span>
-                          Prev Paid:{' '}
-                          {formatBDT(autoPrintPayload.checkoutMeta.previousPaidTotal)}
-                        </span>
-                        <span className="font-bold">
-                          New Paid: {formatBDT(autoPrintPayload.checkoutMeta.newlyAddedTotal)}
-                        </span>
-                      </div>
-                      <div className="border-t border-slate-400 pt-0.5 flex justify-between font-bold text-[11px]">
-                        <span>
-                          Cash: {formatBDT(autoPrintPayload.checkoutMeta.nowCashGiven)}
-                        </span>
-                        <span>
-                          Back: {formatBDT(autoPrintPayload.checkoutMeta.nowCashback)}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="border-t border-slate-400 pt-0.5 flex justify-between font-bold text-[11px]">
-                      <span>
-                        Cash: {formatBDT(autoPrintPayload.invoice.amountReceived)}
-                      </span>
-                      <span>
-                        Back: {formatBDT(autoPrintPayload.invoice.changeReturned)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div className="border-t border-dashed border-slate-400 mt-1 pt-1 text-center text-[9px]">
-              Thank you! · {formatDateTime(new Date()).split(',')[0]}
-            </div>
-          </div>,
-          document.body
-        )}
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, ImagePlus, Plus, Save, Trash2, Upload } from 'lucide-react';
+import { Download, ImagePlus, Plus, Save, Trash2, Upload, Volume2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
   assignMediaTarget,
@@ -19,13 +19,12 @@ import {
   THEME_DEFINITIONS,
   THEME_ORDER,
 } from '../../lib/seedData';
-import { compressImageFileToDataUrl, isSafeImageUrl } from '../../lib/utils';
+import { alarmAudio, compressImageFileToDataUrl, isSafeImageUrl } from '../../lib/utils';
 import type {
   AdminSettings,
   AppThemeId,
   BillingRoundingPolicy,
   MediaAsset,
-  PaperSize,
   PermissionKey,
   PublicSettings,
   StaffMember,
@@ -777,7 +776,7 @@ export const AdminSettingsAndMedia: React.FC<{
                 Admin Policies & System Settings
               </h1>
               <p className="text-xs text-slate-500 mt-0.5">
-                Configure billing rounding, cashier discount ceilings, alarms, and receipt widths.
+                Configure billing rounding, cashier discount ceilings, and loud alarm alerts.
               </p>
             </div>
 
@@ -799,22 +798,6 @@ export const AdminSettingsAndMedia: React.FC<{
                   <option value="EXACT_MINUTE">Exact Minute Proportional</option>
                   <option value="PER_15_MIN">15-Minute Increments</option>
                   <option value="PER_30_MIN">30-Minute Blocks</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Default Receipt Paper Size
-                </label>
-                <select
-                  value={admForm.defaultPaperSize}
-                  onChange={(e) =>
-                    setAdmForm({ ...admForm, defaultPaperSize: e.target.value as PaperSize })
-                  }
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900"
-                >
-                  <option value="58mm">58mm Thermal</option>
-                  <option value="80mm">80mm Thermal</option>
-                  <option value="A4">A4 Sheet</option>
                 </select>
               </div>
               <div>
@@ -848,15 +831,30 @@ export const AdminSettingsAndMedia: React.FC<{
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={admForm.alarmSoundEnabled}
-                onChange={(e) => setAdmForm({ ...admForm, alarmSoundEnabled: e.target.checked })}
-                className="accent-blue-600"
-              />
-              Enable Audible End-of-Session Alarm Ring on POS Screen
-            </label>
+            <div className="rounded-xl border border-red-200 bg-red-50/60 p-4 space-y-3">
+              <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={admForm.alarmSoundEnabled}
+                  onChange={(e) => setAdmForm({ ...admForm, alarmSoundEnabled: e.target.checked })}
+                  className="accent-red-600 w-4 h-4"
+                />
+                Enable Extra-Loud End-of-Session Alarm &amp; Phone Vibration
+              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => alarmAudio.test()}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-bold shadow-sm transition-transform"
+                >
+                  <Volume2 className="w-4 h-4" />
+                  Test Loud Alarm + Vibration
+                </button>
+                <span className="text-[11px] text-slate-600 leading-relaxed">
+                  Keep iPhone Ring/Silent switch ON for loud siren. Android phones vibrate automatically with the alarm.
+                </span>
+              </div>
+            </div>
 
             <button
               type="submit"

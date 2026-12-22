@@ -26,6 +26,7 @@ import {
   User,
   UserPlus,
   Users,
+  Volume2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -91,7 +92,9 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: 'admin_settings', label: 'Admin Settings', icon: Settings },
 ];
 
-const AdminAlarmBanner: React.FC<{ onGoToPos: () => void }> = ({ onGoToPos }) => {
+const AdminAlarmBanner: React.FC<{ onGoToPos: (stationId?: string) => void }> = ({
+  onGoToPos,
+}) => {
   const { stations, bookings, publicSettings, adminSettings, staffProfile, isAdminView } = useApp();
   const nowMs = useNowMs();
 
@@ -115,19 +118,18 @@ const AdminAlarmBanner: React.FC<{ onGoToPos: () => void }> = ({ onGoToPos }) =>
   if (!staffProfile || alarmStations.length === 0) return null;
 
   return (
-    <div className="no-print bg-red-50 border-b border-red-300 px-4 sm:px-6 py-3 space-y-2">
+    <div className="bg-red-600 text-white border-b-2 border-red-800 px-4 sm:px-6 py-3 space-y-2.5 shadow-lg">
       {alarmStations.map((st) => {
         const b = bookings.find((bk) => bk.id === st.currentBookingId);
         return (
-          <div key={st.id} className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2.5 text-red-900 font-semibold">
-              <Bell className="w-4 h-4 text-red-600 shrink-0" />
-              <span>
-                TIME COMPLETED: {st.name} — Player: {b?.customerName || 'Customer'} (
-                {st.selectedGameName})
+          <div key={st.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-center gap-2.5 font-bold">
+              <Bell className="w-5 h-5 text-yellow-300 shrink-0 animate-pulse" />
+              <span className="leading-snug">
+                TIME COMPLETED: {st.name} — {b?.customerName || 'Customer'} ({st.selectedGameName})
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() =>
                   extendStationSession(
@@ -139,16 +141,16 @@ const AdminAlarmBanner: React.FC<{ onGoToPos: () => void }> = ({ onGoToPos }) =>
                     staffProfile.role
                   )
                 }
-                className="px-3 py-1.5 rounded theme-accent-bg font-semibold"
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/40 text-white font-bold"
               >
                 Extend +30m
               </button>
               <button
                 onClick={() => {
                   void acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role);
-                  onGoToPos();
+                  onGoToPos(st.id);
                 }}
-                className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-bold shadow-sm"
               >
                 Checkout in POS
               </button>
@@ -156,10 +158,10 @@ const AdminAlarmBanner: React.FC<{ onGoToPos: () => void }> = ({ onGoToPos }) =>
                 onClick={() =>
                   acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role)
                 }
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-red-300 bg-white text-red-700 hover:bg-red-100 font-semibold"
+                className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold shadow-sm"
               >
                 <BellOff className="w-3.5 h-3.5" />
-                Acknowledge
+                Stop Alarm
               </button>
             </div>
           </div>
@@ -192,12 +194,31 @@ export const AdminPortal: React.FC = () => {
   );
 
   const [activeTab, setActiveTab] = useState<PermissionKey>('dashboard');
+  const [targetPosStationId, setTargetPosStationId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [authMode, setAuthMode] = useState<'LOGIN' | 'FIRST_SETUP'>('LOGIN');
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [setupNameInput, setSetupNameInput] = useState('');
+
+  useEffect(() => {
+    const unlock = () => alarmAudio.unlock();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
+    };
+  }, []);
+
+  const openPosForStation = (stationId?: string) => {
+    if (stationId) {
+      setTargetPosStationId(stationId);
+    }
+    setActiveTab('pos');
+    setSidebarOpen(false);
+  };
 
   const returnToWebsite = () => {
     window.location.hash = '';
@@ -451,10 +472,19 @@ export const AdminPortal: React.FC = () => {
     : visibleNavItems[0]?.id || 'dashboard';
 
   return (
-    <div className="min-h-screen theme-canvas flex">
+    <div className="min-h-screen theme-canvas flex overflow-x-hidden">
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-[1px] lg:hidden"
+        />
+      )}
+
       {/* Sidebar (Desktop & Mobile Drawer) */}
       <aside
-        className={`no-print fixed inset-y-0 left-0 z-40 w-64 theme-surface border-r theme-border flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 shadow-sm ${
+        className={`fixed inset-y-0 left-0 z-40 w-64 theme-surface border-r theme-border flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 shadow-sm pt-safe pb-safe ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -524,63 +554,76 @@ export const AdminPortal: React.FC = () => {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Admin Header */}
-        <header className="no-print h-16 px-4 sm:px-6 border-b theme-border bg-white/95 backdrop-blur-sm flex items-center justify-between gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-300 text-slate-700 bg-white"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-            <div className="text-xs text-slate-500">
-              Admin /{' '}
-              <span className="text-slate-900 font-semibold">
-                {ADMIN_NAV_ITEMS.find((n) => n.id === effectiveTab)?.label}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Compact Light Theme Switcher */}
-            <div className="hidden md:inline-flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-lg p-1">
-              {THEME_ORDER.map((tid) => (
-                <button
-                  key={tid}
-                  type="button"
-                  onClick={() => setActiveTheme(tid)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    activeTheme === tid
-                      ? 'theme-accent-bg'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {THEME_DEFINITIONS[tid].shortLabel}
-                </button>
-              ))}
-            </div>
-
-            <div className="hidden sm:block text-right">
-              <div className="text-xs font-semibold text-slate-900">{staffProfile.name}</div>
-              <div className="text-[11px] font-mono text-slate-500">
-                @{extractDisplayUsername(staffProfile.email)}
+        <header className="pt-safe border-b theme-border bg-white/95 backdrop-blur-sm sticky top-0 z-20">
+          <div className="h-14 sm:h-16 px-3.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open menu"
+                className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-300 text-slate-700 bg-white active:scale-95"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <div className="text-xs text-slate-500 truncate">
+                <span className="hidden sm:inline">Admin / </span>
+                <span className="text-slate-900 font-bold">
+                  {ADMIN_NAV_ITEMS.find((n) => n.id === effectiveTab)?.label}
+                </span>
               </div>
             </div>
-            {hasPermission('pos') && effectiveTab !== 'pos' && (
+
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              {/* Compact Light Theme Switcher */}
+              <div className="hidden md:inline-flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-lg p-1">
+                {THEME_ORDER.map((tid) => (
+                  <button
+                    key={tid}
+                    type="button"
+                    onClick={() => setActiveTheme(tid)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      activeTheme === tid
+                        ? 'theme-accent-bg'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {THEME_DEFINITIONS[tid].shortLabel}
+                  </button>
+                ))}
+              </div>
+
               <button
-                onClick={() => setActiveTab('pos')}
-                className="px-3.5 py-2 rounded-lg theme-accent-bg text-xs font-semibold whitespace-nowrap shrink-0 shadow-sm"
+                type="button"
+                onClick={() => alarmAudio.test()}
+                title="Test Loud Alarm & Vibration"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold active:scale-95 whitespace-nowrap"
               >
-                Quick POS
+                <Volume2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Alarm Test</span>
               </button>
-            )}
+
+              <div className="hidden sm:block text-right">
+                <div className="text-xs font-semibold text-slate-900">{staffProfile.name}</div>
+                <div className="text-[11px] font-mono text-slate-500">
+                  @{extractDisplayUsername(staffProfile.email)}
+                </div>
+              </div>
+              {hasPermission('pos') && effectiveTab !== 'pos' && (
+                <button
+                  onClick={() => openPosForStation()}
+                  className="hidden sm:inline-flex min-h-[38px] items-center px-3.5 py-2 rounded-lg theme-accent-bg text-xs font-semibold whitespace-nowrap shrink-0 shadow-sm"
+                >
+                  Quick POS
+                </button>
+              )}
+            </div>
           </div>
         </header>
 
         {/* Global TIME COMPLETED Alarm Alert Banner */}
-        <AdminAlarmBanner onGoToPos={() => setActiveTab('pos')} />
+        <AdminAlarmBanner onGoToPos={(stationId) => openPosForStation(stationId)} />
 
         {/* Active Module Viewport */}
-        <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto space-y-4">
+        <main className="flex-1 p-3.5 sm:p-6 pb-24 lg:pb-6 max-w-[1600px] w-full mx-auto space-y-4">
           {authError && (
             <div className="bg-red-50 border border-red-300 rounded-lg px-4 py-3 text-xs text-red-700 break-words">
               {authError}
@@ -596,9 +639,14 @@ export const AdminPortal: React.FC = () => {
             {effectiveTab === 'dashboard' && (
               <DashboardOverview onNavigate={(t) => setActiveTab(t as PermissionKey)} />
             )}
-            {effectiveTab === 'pos' && <PosTerminal />}
+            {effectiveTab === 'pos' && (
+              <PosTerminal
+                initialStationId={targetPosStationId}
+                onConsumeInitialStation={() => setTargetPosStationId(null)}
+              />
+            )}
             {effectiveTab === 'stations' && (
-              <StationControlView onGoToPos={() => setActiveTab('pos')} />
+              <StationControlView onGoToPos={(stationId) => openPosForStation(stationId)} />
             )}
             {effectiveTab === 'bookings' && (
               <BookingsAndPreBookings
@@ -617,7 +665,7 @@ export const AdminPortal: React.FC = () => {
             {effectiveTab === 'inventory' && <CatalogAndInventory section="INVENTORY" />}
             {effectiveTab === 'customers' && <CustomersAndInvoices mode="CUSTOMERS" />}
             {effectiveTab === 'members' && (
-              <MembersManagementView onGoToPos={() => setActiveTab('pos')} />
+              <MembersManagementView onGoToPos={() => openPosForStation()} />
             )}
             {effectiveTab === 'invoices' && <CustomersAndInvoices mode="INVOICES" />}
             {effectiveTab === 'reports' && <ReportsAndCash mode="REPORTS" />}
@@ -635,6 +683,57 @@ export const AdminPortal: React.FC = () => {
           </Suspense>
         </main>
       </div>
+
+      {/* Fixed Thumb-Friendly Bottom Quick Navigation Bar for iPhone / Mobile */}
+      <nav
+        aria-label="Mobile admin navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe shadow-[0_-2px_10px_rgba(15,23,42,0.06)]"
+      >
+        <div className="grid grid-cols-5 h-16">
+          {[
+            { id: 'dashboard' as PermissionKey, label: 'Home', icon: LayoutDashboard },
+            { id: 'pos' as PermissionKey, label: 'POS', icon: ShoppingCart },
+            { id: 'stations' as PermissionKey, label: 'Stations', icon: Monitor },
+            { id: 'members' as PermissionKey, label: 'Members', icon: KeyRound },
+          ].map((item) => {
+            const Icon = item.icon;
+            const allowed = hasPermission(item.id);
+            const active = effectiveTab === item.id;
+            const showBadge =
+              (item.id === 'members' || item.id === 'pos') && pendingMemberRequestsCount > 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={!allowed}
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setSidebarOpen(false);
+                }}
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors disabled:opacity-35 ${
+                  active ? 'theme-accent-text' : 'text-slate-500 active:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span>{item.label}</span>
+                {showBadge && (
+                  <span className="absolute top-1.5 right-3 min-w-[16px] h-4 px-1 rounded-full bg-emerald-600 text-white text-[9px] font-mono font-bold flex items-center justify-center">
+                    {pendingMemberRequestsCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-slate-600 active:bg-slate-100"
+          >
+            <Menu className="w-5 h-5" />
+            <span>More</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 };

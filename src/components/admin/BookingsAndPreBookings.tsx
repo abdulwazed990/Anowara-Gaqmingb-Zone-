@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarClock, Check, Play, Printer, Search, XCircle } from 'lucide-react';
+import { CalendarClock, Check, Play, Search, XCircle } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
   acceptPreBooking,
@@ -9,7 +9,6 @@ import {
 } from '../../lib/firestoreService';
 import { formatBDT, formatDurationText, TIME_SLOTS_LIST } from '../../lib/utils';
 import type { Booking } from '../../types';
-import { PrintModal } from '../PrintModal';
 
 export const BookingsAndPreBookings: React.FC<{
   mode: 'ALL_BOOKINGS' | 'PREBOOKINGS';
@@ -21,7 +20,6 @@ export const BookingsAndPreBookings: React.FC<{
     games,
     availabilitySlots,
     publicSettings,
-    adminSettings,
     staffProfile,
   } = useApp();
 
@@ -29,7 +27,6 @@ export const BookingsAndPreBookings: React.FC<{
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [printToken, setPrintToken] = useState<Booking | null>(null);
 
   const [acceptTarget, setAcceptTarget] = useState<Booking | null>(null);
   const [depositInput, setDepositInput] = useState('0');
@@ -115,7 +112,7 @@ export const BookingsAndPreBookings: React.FC<{
       return;
     }
     try {
-      const started = await startStationSession({
+      await startStationSession({
         station,
         customerName: booking.customerName,
         customerPhone: booking.customerPhone,
@@ -129,7 +126,6 @@ export const BookingsAndPreBookings: React.FC<{
         actorRole: staffProfile.role,
       });
       setSuccessMsg(`Started active session on ${station.name} for ${booking.customerName}.`);
-      setPrintToken(started);
       onGoToStations();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not check in booking.');
@@ -338,14 +334,6 @@ export const BookingsAndPreBookings: React.FC<{
                             </button>
                           </>
                         )}
-
-                        <button
-                          onClick={() => setPrintToken(b)}
-                          title="Print Token"
-                          className="p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                        </button>
                       </div>
                     </td>
                   </tr>
@@ -465,16 +453,6 @@ export const BookingsAndPreBookings: React.FC<{
             </div>
           </form>
         </div>
-      )}
-
-      {printToken && (
-        <PrintModal
-          mode="TOKEN"
-          booking={printToken}
-          publicSettings={publicSettings}
-          defaultPaperSize={adminSettings.defaultPaperSize}
-          onClose={() => setPrintToken(null)}
-        />
       )}
     </div>
   );

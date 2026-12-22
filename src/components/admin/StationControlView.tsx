@@ -5,7 +5,7 @@ import {
   CheckCircle2,
   Pause,
   Play,
-  Printer,
+  ShoppingCart,
   Square,
   Wrench,
 } from 'lucide-react';
@@ -28,11 +28,11 @@ import {
   formatDurationText,
   getStationTimerState,
 } from '../../lib/utils';
-import type { Booking } from '../../types';
 import { CRASH_BUFFER_MINUTES } from '../../lib/defaults';
-import { PrintModal } from '../PrintModal';
 
-export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoToPos }) => {
+export const StationControlView: React.FC<{ onGoToPos: (stationId?: string) => void }> = ({
+  onGoToPos,
+}) => {
   const {
     stations,
     bookings,
@@ -42,7 +42,6 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
     staffProfile,
   } = useApp();
   const nowMs = useNowMs();
-  const [printToken, setPrintToken] = useState<Booking | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -71,8 +70,8 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
           </p>
         </div>
         <button
-          onClick={onGoToPos}
-          className="px-4 py-2 rounded-lg theme-accent-bg text-xs font-semibold transition-colors whitespace-nowrap shadow-sm"
+          onClick={() => onGoToPos()}
+          className="px-4 py-2.5 min-h-[42px] rounded-lg theme-accent-bg text-xs font-semibold transition-colors whitespace-nowrap shadow-sm"
         >
           Start Session in POS
         </button>
@@ -232,7 +231,7 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
                         acknowledgeStationAlarm(st, staffProfile.email, staffProfile.role)
                       )
                     }
-                    className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold"
+                    className="w-full flex items-center justify-center gap-2 py-2.5 min-h-[44px] px-3 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold animate-pulse"
                   >
                     <BellOff className="w-4 h-4" />
                     Acknowledge Alarm
@@ -344,20 +343,20 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
 
                       {st.status === 'COMPLETED' && (
                         <button
-                          onClick={onGoToPos}
-                          className="py-2 px-3 rounded-lg theme-accent-bg text-xs font-semibold"
+                          onClick={() => onGoToPos(st.id)}
+                          className="min-h-[42px] py-2 px-3 rounded-lg theme-accent-bg text-xs font-semibold"
                         >
                           Checkout in POS
                         </button>
                       )}
 
-                      {booking && (
+                      {st.status !== 'COMPLETED' && (
                         <button
-                          onClick={() => setPrintToken(booking)}
-                          className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                          onClick={() => onGoToPos(st.id)}
+                          className="flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-semibold"
                         >
-                          <Printer className="w-3.5 h-3.5" />
-                          Token
+                          <ShoppingCart className="w-3.5 h-3.5" />
+                          Open in POS
                         </button>
                       )}
                     </div>
@@ -470,9 +469,9 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
                 ) : (
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={onGoToPos}
+                      onClick={() => onGoToPos(st.id)}
                       disabled={st.status === 'MAINTENANCE'}
-                      className="flex-1 py-2 px-3 rounded-lg theme-accent-bg disabled:opacity-40 text-xs font-semibold"
+                      className="flex-1 min-h-[42px] py-2 px-3 rounded-lg theme-accent-bg disabled:opacity-40 text-xs font-semibold"
                     >
                       Start in POS
                     </button>
@@ -484,7 +483,7 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
                           )
                         }
                         title="Toggle Maintenance"
-                        className="p-2 rounded-lg border border-slate-300 bg-white hover:border-amber-500 text-slate-600 hover:text-amber-700"
+                        className="min-h-[42px] min-w-[42px] flex items-center justify-center p-2 rounded-lg border border-slate-300 bg-white hover:border-amber-500 text-slate-600 hover:text-amber-700"
                       >
                         <Wrench className="w-4 h-4" />
                       </button>
@@ -496,16 +495,6 @@ export const StationControlView: React.FC<{ onGoToPos: () => void }> = ({ onGoTo
           );
         })}
       </div>
-
-      {printToken && (
-        <PrintModal
-          mode="TOKEN"
-          booking={printToken}
-          publicSettings={publicSettings}
-          defaultPaperSize={adminSettings.defaultPaperSize}
-          onClose={() => setPrintToken(null)}
-        />
-      )}
     </div>
   );
 };

@@ -1,22 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Banknote, Printer, RotateCcw, Search } from 'lucide-react';
+import { Banknote, RotateCcw, Search } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { collectCustomerDue, issueRefundOnInvoice } from '../../lib/firestoreService';
 import { formatBDT } from '../../lib/utils';
-import type { Booking, Customer, Invoice } from '../../types';
-import { PrintModal } from '../PrintModal';
+import type { Customer, Invoice } from '../../types';
 
 export const CustomersAndInvoices: React.FC<{
   mode: 'CUSTOMERS' | 'INVOICES';
 }> = ({ mode }) => {
-  const {
-    customers,
-    invoices,
-    bookings,
-    publicSettings,
-    adminSettings,
-    staffProfile,
-  } = useApp();
+  const { customers, invoices, staffProfile } = useApp();
 
   const [search, setSearch] = useState('');
   const [dueCustomer, setDueCustomer] = useState<Customer | null>(null);
@@ -27,8 +19,6 @@ export const CustomersAndInvoices: React.FC<{
   const [refundAmount, setRefundAmount] = useState('0');
   const [refundReason, setRefundReason] = useState('');
 
-  const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);
-  const [printToken, setPrintToken] = useState<Booking | null>(null);
   const [message, setMessage] = useState('');
 
   const filteredCustomers = useMemo(() => {
@@ -88,12 +78,12 @@ export const CustomersAndInvoices: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display font-bold text-2xl text-slate-900">
-            {mode === 'CUSTOMERS' ? 'Customer Directory & Dues' : 'Invoices & Printable Tokens'}
+            {mode === 'CUSTOMERS' ? 'Customer Directory & Dues' : 'Invoices & Tokens'}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             {mode === 'CUSTOMERS'
               ? 'View customer visit history, cumulative spending, and collect outstanding due balances.'
-              : 'Permanent archive of all invoices and gaming tokens with 58mm/80mm/A4 reprinting and refunds.'}
+              : 'Permanent archive of all invoices, digital gaming tokens, and refund records.'}
           </p>
         </div>
 
@@ -190,7 +180,7 @@ export const CustomersAndInvoices: React.FC<{
                   <th className="py-3 px-4 text-right">Grand Total</th>
                   <th className="py-3 px-4 text-right">Paid / Return</th>
                   <th className="py-3 px-4">Method / Status</th>
-                  <th className="py-3 px-4 text-right">Print / Refund</th>
+                  <th className="py-3 px-4 text-right">Refund</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -202,7 +192,6 @@ export const CustomersAndInvoices: React.FC<{
                   </tr>
                 ) : (
                   filteredInvoices.map((inv) => {
-                    const linkedBooking = bookings.find((b) => b.id === inv.bookingId);
                     return (
                       <tr key={inv.id} className="hover:bg-slate-50">
                         <td className="py-3 px-4">
@@ -259,22 +248,6 @@ export const CustomersAndInvoices: React.FC<{
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5">
-                            <button
-                              onClick={() => setPrintInvoice(inv)}
-                              title="Print Invoice"
-                              className="p-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                            </button>
-                            {linkedBooking && (
-                              <button
-                                onClick={() => setPrintToken(linkedBooking)}
-                                title="Print Token"
-                                className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-[11px] text-slate-700 font-medium"
-                              >
-                                Token
-                              </button>
-                            )}
                             {inv.paymentStatus !== 'REFUNDED' && (
                               <button
                                 onClick={() => {
@@ -411,25 +384,6 @@ export const CustomersAndInvoices: React.FC<{
             </div>
           </form>
         </div>
-      )}
-
-      {printInvoice && (
-        <PrintModal
-          mode="INVOICE"
-          invoice={printInvoice}
-          publicSettings={publicSettings}
-          defaultPaperSize={adminSettings.defaultPaperSize}
-          onClose={() => setPrintInvoice(null)}
-        />
-      )}
-      {printToken && (
-        <PrintModal
-          mode="TOKEN"
-          booking={printToken}
-          publicSettings={publicSettings}
-          defaultPaperSize={adminSettings.defaultPaperSize}
-          onClose={() => setPrintToken(null)}
-        />
       )}
     </div>
   );
