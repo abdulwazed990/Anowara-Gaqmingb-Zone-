@@ -20,14 +20,12 @@ import {
   LogOut,
   Menu,
   Monitor,
-  Radio,
   Settings,
   Shield,
   ShoppingCart,
   User,
   UserPlus,
   Users,
-  Volume2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -208,38 +206,61 @@ const AdminAlarmBanner: React.FC<{ onGoToPos: (stationId?: string) => void }> = 
     };
   }, [staffProfile, isAdminView, adminSettings.alarmSoundEnabled, alarmStations, bookings]);
 
-  // Keep iPhone Dynamic Island & Lock Screen metadata live with station countdowns
+  // Keep iPhone Dynamic Island active ONLY while at least one station is running or alarming.
+  // When idle (0 active stations), collapse Dynamic Island quietly while Web Push stays 100% live.
   useEffect(() => {
     if (!staffProfile) return;
     if (alarmStations.length > 0) {
       const first = alarmStations[0];
       const bk = bookings.find((b) => b.id === first.currentBookingId);
-      dynamicIsland.updateMetadata({
+      const meta = {
         title: `TIME UP! ${first.name}`,
-        artist: `${bk?.customerName || 'Customer'} · Open Anowara Gaming`,
+        artist: `${bk?.customerName || 'Player'}`,
         isAlarming: true,
-      });
+      };
+      if (!dynamicIsland.isActive()) {
+        void dynamicIsland.start(meta);
+      } else {
+        dynamicIsland.updateMetadata(meta);
+      }
       return;
     }
 
     const activeTimed = stations
-      .filter((st) => st.status === 'RUNNING' && !st.isUnlimited && st.bookedDurationMinutes > 0 && st.startedAtMs > 0)
-      .map((st) => ({ st, rem: getStationTimerState(st, nowMs).remainingMs }))
+      .filter(
+        (st) =>
+          st.status === 'RUNNING' &&
+          !st.isUnlimited &&
+          st.bookedDurationMinutes > 0 &&
+          st.startedAtMs > 0
+      )
+      .map((st) => {
+        const timer = getStationTimerState(st, nowMs);
+        return {
+          st,
+          rem: timer.remainingMs,
+          elapsed: timer.elapsedActiveMs,
+          totalMs: (st.bookedDurationMinutes + CRASH_BUFFER_MINUTES) * 60000,
+        };
+      })
       .sort((a, b) => a.rem - b.rem);
 
     if (activeTimed.length > 0) {
       const next = activeTimed[0];
-      dynamicIsland.updateMetadata({
+      const meta = {
         title: `${next.st.name} · ${formatCountdownMs(next.rem)}`,
-        artist: `${activeTimed.length} station${activeTimed.length > 1 ? 's' : ''} running · Anowara Gaming`,
+        artist: activeTimed.length > 1 ? `${activeTimed.length} running` : 'Anowara Gaming',
         isAlarming: false,
-      });
-    } else {
-      dynamicIsland.updateMetadata({
-        title: 'Anowara Gaming Live',
-        artist: 'Monitoring station timers...',
-        isAlarming: false,
-      });
+        durationSec: Math.round(next.totalMs / 1000),
+        elapsedSec: Math.round(next.elapsed / 1000),
+      };
+      if (!dynamicIsland.isActive()) {
+        void dynamicIsland.start(meta);
+      } else {
+        dynamicIsland.updateMetadata(meta);
+      }
+    } else if (dynamicIsland.isActive()) {
+      dynamicIsland.setIdle();
     }
   }, [staffProfile, alarmStations, stations, bookings, nowMs]);
 
@@ -331,7 +352,6 @@ export const AdminPortal: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [alertsModalOpen, setAlertsModalOpen] = useState(false);
   const [pushArmed, setPushArmed] = useState<boolean | null>(null);
-  const [islandActive, setIslandActive] = useState<boolean>(() => dynamicIsland.isActive());
   const [quickEnableBusy, setQuickEnableBusy] = useState(false);
   const [quickBannerDismissed, setQuickBannerDismissed] = useState(false);
   const lastSyncSigRef = React.useRef('');
@@ -352,13 +372,12 @@ export const AdminPortal: React.FC = () => {
   const [passwordInput, setPasswordInput] = useState('');
   const [setupNameInput, setSetupNameInput] = useState('');
 
-  useEffect(() => dynamicIsland.subscribe(setIslandActive), []);
-
+  // Silently unlock alarm audio & prime Dynamic Island on first touch without expanding island while idle
   useEffect(() => {
     const unlock = () => {
       alarmAudio.unlock();
-      if (staffProfile && dynamicIsland.getPreference() && !dynamicIsland.isActive()) {
-        void dynamicIsland.start();
+      if (staffProfile) {
+        dynamicIsland.prime();
       }
     };
     window.addEventListener('pointerdown', unlock, { passive: true });
@@ -867,41 +886,18 @@ export const AdminPortal: React.FC = () => {
                 type="button"
                 onClick={() => {
                   alarmAudio.unlock();
-                  if (islandActive) {
-                    dynamicIsland.stop(true);
-                  } else {
-                    void dynamicIsland.start();
-                  }
-                }}
-                title="iPhone Dynamic Island Live Monitor"
-                className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold active:scale-95 whitespace-nowrap ${
-                  islandActive
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                    : 'border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700'
-                }`}
-              >
-                <Radio className={`w-3.5 h-3.5 ${islandActive ? 'animate-pulse text-emerald-600' : ''}`} />
-                <span className="hidden xs:inline sm:inline">Live</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  alarmAudio.unlock();
                   setAlertsModalOpen(true);
                 }}
-                title="iPhone Vibration & Background Alerts"
-                className="relative min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold active:scale-95 whitespace-nowrap"
+                aria-label="Notification Settings"
+                title="Notifications & Sound"
+                className="relative min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 active:scale-95"
               >
-                <Volume2 className="w-3.5 h-3.5" />
-                <span>Alerts</span>
+                <Bell className="w-4 h-4" />
                 {pushArmed !== null && (
                   <span
-                    aria-label={pushArmed ? 'Push alerts active' : 'Push alerts not enabled'}
-                    className={`w-2 h-2 rounded-full ${
-                      pushArmed
-                        ? 'bg-emerald-500 ring-2 ring-emerald-200'
-                        : 'bg-amber-500 animate-pulse ring-2 ring-amber-200'
+                    aria-label={pushArmed ? 'Notifications active' : 'Tap to allow notifications'}
+                    className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
+                      pushArmed ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
                     }`}
                   />
                 )}
@@ -928,16 +924,16 @@ export const AdminPortal: React.FC = () => {
         {/* Global TIME COMPLETED Alarm Alert Banner */}
         <AdminAlarmBanner onGoToPos={(stationId) => openPosForStation(stationId)} />
 
-        {/* One-Tap Auto Setup Bar when phone push alerts aren't enabled yet */}
+        {/* Single One-Tap Allow Prompt (disappears automatically once allowed) */}
         {pushArmed === false && !quickBannerDismissed && (
-          <div className="bg-blue-600 text-white px-3.5 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm">
+          <div className="bg-blue-600 text-white px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2 text-xs shadow-sm">
             <div className="flex items-center gap-2 font-semibold min-w-0">
               <Bell className="w-4 h-4 shrink-0 text-yellow-300" />
               <span className="truncate sm:whitespace-normal">
-                Phone Vibration &amp; Alerts OFF — ek tap-e ON korun
+                Allow Notifications &amp; Vibration — ekbar Allow dile shob auto cholbe
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 disabled={quickEnableBusy}
@@ -955,9 +951,9 @@ export const AdminPortal: React.FC = () => {
                     })
                     .finally(() => setQuickEnableBusy(false));
                 }}
-                className="min-h-[34px] px-3 py-1 rounded-lg bg-white text-blue-700 hover:bg-blue-50 font-extrabold text-[11px] active:scale-95 disabled:opacity-60"
+                className="min-h-[34px] px-3.5 py-1 rounded-lg bg-white text-blue-700 hover:bg-blue-50 font-extrabold text-[11px] active:scale-95 disabled:opacity-60"
               >
-                {quickEnableBusy ? 'Turning ON...' : 'Enable Now'}
+                {quickEnableBusy ? 'Allowing...' : 'Allow'}
               </button>
               <button
                 type="button"

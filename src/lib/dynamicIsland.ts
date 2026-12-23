@@ -1,11 +1,11 @@
 /**
  * iPhone Dynamic Island & Lock Screen Live Monitor (via Web Media Session API)
  *
- * Native iOS Live Activities (ActivityKit) require a Swift/App Store app.
- * On iPhone 15 Plus, Media Session + an active ultra-quiet looping audio track
- * keeps "Anowara Gaming" visibly running in the Dynamic Island and Lock Screen
- * with live station countdowns, and prevents iOS from suspending the alarm audio
- * session when the screen locks or another app is opened.
+ * Keeps the Media Session / Dynamic Island clean & idle when zero stations are
+ * running (so the Dynamic Island does NOT stay unnecessarily expanded all day).
+ * The instant any station starts running or alarms, it activates silently with
+ * a compact countdown title & live progress state so Anowara Gaming stays live
+ * in the background alongside high-priority Web Push alerts.
  */
 
 const STORAGE_KEY = 'agz_dynamic_island_enabled';
@@ -37,11 +37,10 @@ function createKeepAliveWavUrl(): string | null {
     writeStr(36, 'data');
     view.setUint32(40, dataSize, true);
 
-    // Ultra-low-amplitude 25Hz carrier so iOS keeps the Dynamic Island / Media Session
-    // active without producing any audible noise in the gaming lounge.
+    // Ultra-low-amplitude 25Hz carrier so iOS keeps the session alive quietly
     for (let i = 0; i < numSamples; i++) {
       const t = i / sampleRate;
-      const sample = Math.round(Math.sin(2 * Math.PI * 25 * t) * 48);
+      const sample = Math.round(Math.sin(2 * Math.PI * 25 * t) * 44);
       view.setInt16(44 + i * 2, sample, true);
     }
 
@@ -56,6 +55,8 @@ export interface DynamicIslandMeta {
   title: string;
   artist: string;
   isAlarming?: boolean;
+  durationSec?: number;
+  elapsedSec?: number;
 }
 
 type Listener = (active: boolean) => void;
@@ -72,7 +73,6 @@ class DynamicIslandController {
   public getPreference(): boolean {
     try {
       const val = window.localStorage.getItem(STORAGE_KEY);
-      // Default to ON so iPhone automatically prepares Dynamic Island live monitor on first tap
       return val === null ? true : val === '1';
     } catch {
       return true;
@@ -113,14 +113,6 @@ class DynamicIslandController {
       el.preload = 'auto';
       el.volume = 0.05;
       (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
-      el.addEventListener('pause', () => {
-        if (this.enabled && !this.pausedForAlarm && el.paused) {
-          // Only mark stopped if user explicitly paused from Lock Screen / Dynamic Island
-          if ('mediaSession' in navigator) {
-            navigator.mediaSession.playbackState = 'paused';
-          }
-        }
-      });
       this.audioEl = el;
     }
     return this.audioEl;
@@ -137,13 +129,36 @@ class DynamicIslandController {
         void this.start();
       });
       navigator.mediaSession.setActionHandler('pause', () => {
-        this.stop(true);
+        this.setIdle();
       });
       navigator.mediaSession.setActionHandler('stop', () => {
-        this.stop(true);
+        this.stop(false);
       });
     } catch {
-      // Unsupported action handler on some browsers
+      // Unsupported on some browsers
+    }
+  }
+
+  /** Prime audio element silently on user gesture WITHOUT expanding Dynamic Island when idle */
+  public prime(): void {
+    this.bindMediaSessionHandlers();
+    const el = this.ensureAudio();
+    if (!el || this.enabled || this.pausedForAlarm) return;
+    const prevVol = el.volume;
+    el.volume = 0;
+    const p = el.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        if (!this.enabled) {
+          el.pause();
+          el.currentTime = 0;
+        }
+        el.volume = prevVol;
+      }).catch(() => {
+        el.volume = prevVol;
+      });
+    } else {
+      el.volume = prevVol;
     }
   }
 
@@ -157,18 +172,13 @@ class DynamicIslandController {
 
     if (initialMeta) {
       this.updateMetadata(initialMeta);
-    } else {
-      this.updateMetadata({
-        title: 'Anowara Gaming Live',
-        artist: 'Monitoring station timers...',
-      });
     }
 
     if (!this.pausedForAlarm) {
+      el.volume = 0.05;
       try {
         await el.play();
       } catch {
-        // Autoplay blocked until next user tap — keep enabled=true so next tap resumes it
         this.emit();
         return false;
       }
@@ -181,12 +191,11 @@ class DynamicIslandController {
     return true;
   }
 
-  public stop(persistOff = false): void {
+  /** Collapse Dynamic Island quietly when zero stations are active (push alerts remain 100% live) */
+  public setIdle(): void {
+    if (!this.enabled && (!this.audioEl || this.audioEl.paused)) return;
     this.enabled = false;
-    this.pausedForAlarm = false;
-    if (persistOff) {
-      this.setPreference(false);
-    }
+    this.lastMetaSig = '';
     if (this.audioEl) {
       try {
         this.audioEl.pause();
@@ -196,15 +205,24 @@ class DynamicIslandController {
       }
     }
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
-      navigator.mediaSession.playbackState = 'none';
+      try {
+        navigator.mediaSession.playbackState = 'none';
+        navigator.mediaSession.metadata = null;
+      } catch {
+        // Ignore
+      }
     }
     this.emit();
   }
 
-  /**
-   * Call when loud alarm siren starts/stops so the quiet keep-alive track
-   * yields to the full-volume siren without losing the Dynamic Island session.
-   */
+  public stop(persistOff = false): void {
+    if (persistOff) {
+      this.setPreference(false);
+    }
+    this.pausedForAlarm = false;
+    this.setIdle();
+  }
+
   public setAlarmOverride(alarming: boolean): void {
     this.pausedForAlarm = alarming;
     if (!this.enabled || !this.audioEl) return;
@@ -222,24 +240,44 @@ class DynamicIslandController {
   public updateMetadata(meta: DynamicIslandMeta): void {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const sig = `${meta.title}|${meta.artist}|${meta.isAlarming ? 1 : 0}`;
-    if (sig === this.lastMetaSig) return;
-    this.lastMetaSig = sig;
-    try {
-      const origin = typeof window !== 'undefined' ? window.location.origin : '';
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: meta.title,
-        artist: meta.artist,
-        album: 'Anowara Gaming',
-        artwork: [
-          { src: `${origin}/pwa-192x192.png`, sizes: '192x192', type: 'image/png' },
-          { src: `${origin}/pwa-512x512.png`, sizes: '512x512', type: 'image/png' },
-        ],
-      });
-      if (this.enabled) {
-        navigator.mediaSession.playbackState = 'playing';
+    if (sig !== this.lastMetaSig) {
+      this.lastMetaSig = sig;
+      try {
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: meta.title,
+          artist: meta.artist,
+          album: 'Anowara Gaming',
+          artwork: [
+            { src: `${origin}/pwa-192x192.png`, sizes: '192x192', type: 'image/png' },
+            { src: `${origin}/pwa-512x512.png`, sizes: '512x512', type: 'image/png' },
+          ],
+        });
+        if (this.enabled) {
+          navigator.mediaSession.playbackState = 'playing';
+        }
+      } catch {
+        // Ignore unsupported browsers
       }
-    } catch {
-      // Ignore on unsupported browsers
+    }
+
+    // Update live progress bar inside Dynamic Island & Lock Screen when duration is known
+    if (
+      this.enabled &&
+      typeof meta.durationSec === 'number' &&
+      meta.durationSec > 0 &&
+      typeof meta.elapsedSec === 'number' &&
+      typeof navigator.mediaSession.setPositionState === 'function'
+    ) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: Math.max(1, meta.durationSec),
+          playbackRate: 1,
+          position: Math.max(0, Math.min(meta.durationSec, meta.elapsedSec)),
+        });
+      } catch {
+        // Ignore invalid range errors
+      }
     }
   }
 }

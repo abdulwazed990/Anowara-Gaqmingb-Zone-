@@ -85,6 +85,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 }) => {
   const {
     stations,
+    patchLocalStation,
+    patchLocalBooking,
     games,
     products,
     bookings,
@@ -863,7 +865,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
     setBusy(true);
     try {
-      const { invoice, checkoutMeta } = await processPosCheckout({
+      const { invoice, checkoutMeta, startedStation, startedBooking } = await processPosCheckout({
         customerName: resolvedCustomerName,
         customerPhone: resolvedCustomerPhone,
         station: checkoutStation,
@@ -884,6 +886,12 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         preloadedMasterInvoice: checkoutBooking ? activeMasterInvoice : undefined,
         skipMasterInvoiceLookup: Boolean(checkoutBooking && !activeMasterInvoice),
       });
+      if (startedBooking) {
+        patchLocalBooking(startedBooking);
+      }
+      if (startedStation) {
+        patchLocalStation(startedStation);
+      }
       setCart([]);
       setDiscountAmount(0);
       setAmountReceived('');
@@ -896,20 +904,17 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
           ? `Added to ${invoice.invoiceNumber} (Session Total: ${formatBDT(
               invoice.grandTotal
             )}) · Cashback: ${formatBDT(cashbackReturn)}`
+          : startGameSessionPayload && checkoutStation
+          ? `${checkoutStation.name} STARTED! Bill ${invoice.invoiceNumber} Saved · Cashback: ${formatBDT(
+              cashbackReturn
+            )}`
           : `Bill ${invoice.invoiceNumber} Saved! Cashback Returned: ${formatBDT(
               cashbackReturn
             )}`
       );
       if (startGameSessionPayload && checkoutStation) {
-        const nextFree = stations.find((s) => {
-          if (s.id === checkoutStation.id) return false;
-          if (s.status === 'AVAILABLE') return true;
-          if (s.status === 'RUNNING' && !s.isUnlimited) {
-            return getStationTimerState(s, nowMs).isTimeCompleted;
-          }
-          return false;
-        });
-        if (nextFree) setSelectedStationId(nextFree.id);
+        // Stay on the exact station that was just started so staff immediately sees its live timer
+        setSelectedStationId(checkoutStation.id);
       }
     } catch (err) {
       setPosError(err instanceof Error ? err.message : 'Checkout failed.');

@@ -143,6 +143,7 @@ export const OwnerAccountsView: React.FC = () => {
         businessDate: selectedDate,
         dailyTotal: amount,
         note: noteInput.trim(),
+        existingRecord: selectedDayRecord,
       });
       setStatusMsg(
         `Saved daily total ${formatBDT(amount)} for ${selectedDate} permanently to cloud ledger.`
@@ -169,6 +170,7 @@ export const OwnerAccountsView: React.FC = () => {
         businessDate: ledgerDateInput,
         dailyTotal: amount,
         note: ledgerNoteInput.trim() || 'Manual end-of-day total',
+        existingRecord: businessDays.find((d) => d.businessDate === ledgerDateInput),
       });
       setSelectedDate(ledgerDateInput);
       setSelectedMonth(ledgerDateInput.slice(0, 7));
@@ -212,6 +214,7 @@ export const OwnerAccountsView: React.FC = () => {
         businessDate: cleanNewDate,
         dailyTotal: amount,
         note: rowNoteInput.trim(),
+        existingRecord: businessDays.find((d) => d.businessDate === cleanNewDate),
       });
       setSelectedDate(cleanNewDate);
       setSelectedMonth(cleanNewDate.slice(0, 7));

@@ -122,6 +122,8 @@ interface AppContextValue {
   adminSettings: AdminSettings;
   stations: Station[];
   stationsLoaded: boolean;
+  patchLocalStation: (station: Station) => void;
+  patchLocalBooking: (booking: Booking) => void;
   games: Game[];
   products: Product[];
   availabilitySlots: AvailabilitySlot[];
@@ -545,6 +547,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return Promise.resolve();
   }, []);
 
+  const patchLocalStation = useCallback((nextStation: Station) => {
+    setStations((prev) =>
+      prev.map((s) => (s.id === nextStation.id ? { ...s, ...nextStation } : s))
+    );
+  }, []);
+
+  const patchLocalBooking = useCallback((nextBooking: Booking) => {
+    setBookings((prev) => {
+      const exists = prev.some((b) => b.id === nextBooking.id);
+      return exists
+        ? prev.map((b) => (b.id === nextBooking.id ? nextBooking : b))
+        : [nextBooking, ...prev];
+    });
+  }, []);
+
   const hasPermission = useCallback(
     (perm: PermissionKey): boolean => {
       if (!staffProfile || !staffProfile.isActive) return false;
@@ -579,6 +596,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       adminSettings,
       stations,
       stationsLoaded,
+      patchLocalStation,
+      patchLocalBooking,
       games,
       products,
       availabilitySlots,
@@ -622,6 +641,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       adminSettings,
       stations,
       stationsLoaded,
+      patchLocalStation,
+      patchLocalBooking,
       games,
       products,
       availabilitySlots,

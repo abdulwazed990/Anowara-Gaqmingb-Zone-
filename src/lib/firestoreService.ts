@@ -54,6 +54,7 @@ import {
   doSlotsOverlap,
   generateCode,
   generateId,
+  getStationTimerState,
   getTodayDateStr,
 } from './utils';
 import type {
@@ -970,15 +971,40 @@ export async function startStationSession(params: {
   publicSettings: PublicSettings;
   staffEmail: string;
   actorRole: StaffRole;
+  preloadedCustomers?: Customer[];
 }): Promise<Booking> {
   const actorEmail = requireStaffAuthEmail();
   const cleanName = (params.customerName.trim() || 'Walk-in Customer').slice(0, 100);
   const cleanPhone = sanitizePhone(params.customerPhone);
   const depositAmount = Math.max(0, Number(params.depositAmount) || 0);
   const durationMinutes = Math.max(0, Number(params.durationMinutes) || 0);
-  const customer = await upsertCustomerInFirestore(cleanName, cleanPhone);
   const nowMs = Date.now();
   const today = getTodayDateStr();
+
+  // Resolve customer from live in-memory list when available; otherwise create atomically inside tx
+  let customer: Customer | undefined =
+    cleanPhone !== 'Walk-in' && params.preloadedCustomers
+      ? params.preloadedCustomers.find((c) => c.phone === cleanPhone)
+      : undefined;
+  let newCustomerToCreate: Customer | undefined;
+  if (!customer) {
+    if (params.preloadedCustomers) {
+      newCustomerToCreate = {
+        id: generateId('cust'),
+        name: cleanName,
+        phone: cleanPhone,
+        totalVisits: 0,
+        totalSpent: 0,
+        outstandingDue: 0,
+        notes: '',
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      };
+      customer = newCustomerToCreate;
+    } else {
+      customer = await upsertCustomerInFirestore(cleanName, cleanPhone);
+    }
+  }
 
   const stationRef = doc(db, 'stations', params.station.id);
   const bookingId = params.existingBooking?.id || generateId('bk');
@@ -1060,6 +1086,13 @@ export async function startStationSession(params: {
         updatedAt: nowMs,
       };
       createdBooking = bookingDocData;
+
+      if (newCustomerToCreate) {
+        tx.set(
+          doc(db, 'customers', newCustomerToCreate.id),
+          cleanForFirestore(newCustomerToCreate as unknown as Record<string, unknown>)
+        );
+      }
 
       if (params.existingBooking) {
         tx.update(bookingRef, cleanForFirestore(bookingDocData as unknown as Record<string, unknown>));
@@ -1619,7 +1652,12 @@ export async function processPosCheckout(params: {
   preloadedCustomers?: Customer[];
   preloadedMasterInvoice?: Invoice;
   skipMasterInvoiceLookup?: boolean;
-}): Promise<{ invoice: Invoice; checkoutMeta: PosCheckoutMeta }> {
+}): Promise<{
+  invoice: Invoice;
+  checkoutMeta: PosCheckoutMeta;
+  startedStation?: Station;
+  startedBooking?: Booking;
+}> {
   const actorEmail = requireStaffAuthEmail();
   const publicSettings =
     params.preloadedPublicSettings || (await fetchPublicAndAdminSettings()).publicSettings;
@@ -1632,10 +1670,16 @@ export async function processPosCheckout(params: {
   const mobileAmount = Math.max(0, Math.round(Number(params.mobileAmount) || 0));
   const keepActiveStationRunning = Boolean(params.keepActiveStationRunning);
 
+  const isExpiredPrevStation = Boolean(
+    params.station &&
+      params.station.status === 'RUNNING' &&
+      !params.station.isUnlimited &&
+      getStationTimerState(params.station, Date.now()).isTimeCompleted
+  );
   const startingNewSession = Boolean(
     params.startGameSession?.gameId &&
       params.station &&
-      params.station.status === 'AVAILABLE' &&
+      (params.station.status === 'AVAILABLE' || isExpiredPrevStation) &&
       !params.booking
   );
 
@@ -1737,6 +1781,8 @@ export async function processPosCheckout(params: {
 
   let targetInvoice!: Invoice;
   let checkoutMeta!: PosCheckoutMeta;
+  let finalStartedBooking: Booking | undefined;
+  let finalStartedStation: Station | undefined;
 
   type AtomicWriter = {
     set: (ref: ReturnType<typeof doc>, data: unknown) => void;
@@ -1814,6 +1860,16 @@ export async function processPosCheckout(params: {
         const newTokenNumber = generateCode('TKN');
         const startTimeSlot = new Date(nowMs).toTimeString().slice(0, 5);
 
+        // If replacing a just-expired session on this station, close its old booking cleanly
+        if (isExpiredPrevStation && params.station.currentBookingId) {
+          writer.update(doc(db, 'bookings', params.station.currentBookingId), {
+            status: 'COMPLETED',
+            endedAtMs: nowMs,
+            updatedAt: nowMs,
+          });
+          writer.delete(doc(db, 'availability_slots', `slot_${params.station.currentBookingId}`));
+        }
+
         startedBooking = {
           id: newBookingId,
           bookingCode: newBookingCode,
@@ -1846,13 +1902,14 @@ export async function processPosCheckout(params: {
           createdAt: nowMs,
           updatedAt: nowMs,
         };
+        finalStartedBooking = startedBooking;
         writer.set(
           doc(db, 'bookings', newBookingId),
           cleanForFirestore(startedBooking as unknown as Record<string, unknown>)
         );
 
-        writer.update(doc(db, 'stations', params.station.id), {
-          status: 'RUNNING',
+        const nextStationPatch = {
+          status: 'RUNNING' as const,
           currentBookingId: newBookingId,
           selectedGameId: startGameObj.id,
           selectedGameName: startGameObj.name.slice(0, 120),
@@ -1864,7 +1921,9 @@ export async function processPosCheckout(params: {
           hourlyRate: publicSettings.hourlyRate,
           alarmAcknowledged: false,
           updatedAt: nowMs,
-        });
+        };
+        finalStartedStation = { ...params.station, ...nextStationPatch };
+        writer.update(doc(db, 'stations', params.station.id), nextStationPatch);
 
         writer.set(doc(db, 'availability_slots', `slot_${newBookingId}`), {
           bookingId: newBookingId,
@@ -2170,7 +2229,12 @@ export async function processPosCheckout(params: {
       targetInvoice.customerName
     } | Session Total: ৳${targetInvoice.grandTotal} | Paid Now: ৳${amountReceived} | Return: ৳${checkoutMeta.nowCashback}`
   );
-  return { invoice: targetInvoice, checkoutMeta };
+  return {
+    invoice: targetInvoice,
+    checkoutMeta,
+    startedStation: finalStartedStation,
+    startedBooking: finalStartedBooking,
+  };
 }
 
 export async function acceptPreBooking(
@@ -2787,6 +2851,7 @@ export async function updateDailyTotalOverride(params: {
   note?: string;
   resetToAuto?: boolean;
   deleteEntry?: boolean;
+  existingRecord?: BusinessDay;
 }): Promise<void> {
   const actorEmail = requireStaffAuthEmail();
   const businessDate = (params.businessDate || getTodayDateStr()).trim();
@@ -2829,10 +2894,19 @@ export async function updateDailyTotalOverride(params: {
     }
 
     const dayRef = doc(db, 'business_days', businessDate);
-    const existingSnap = await getDoc(dayRef);
+    // Use live in-memory record when supplied to avoid an extra blocking getDoc round-trip!
+    let existing: BusinessDay | undefined =
+      params.existingRecord && params.existingRecord.businessDate === businessDate
+        ? params.existingRecord
+        : undefined;
+    if (!existing && !params.existingRecord) {
+      const existingSnap = await getDoc(dayRef);
+      if (existingSnap.exists()) {
+        existing = normalizeDoc<BusinessDay>(existingSnap.id, existingSnap.data());
+      }
+    }
 
-    if (existingSnap.exists()) {
-      const existing = normalizeDoc<BusinessDay>(existingSnap.id, existingSnap.data());
+    if (existing) {
       const updatePayload: Record<string, unknown> = {
         businessDate: existing.businessDate || businessDate,
         status: existing.status === 'CLOSED' ? 'CLOSED' : 'OPEN',
@@ -2852,20 +2926,24 @@ export async function updateDailyTotalOverride(params: {
           netSales: dailyTotal,
         };
       }
-      await updateDoc(dayRef, updatePayload);
+      await setDoc(dayRef, cleanForFirestore(updatePayload), { merge: true });
     } else {
-      await setDoc(dayRef, {
-        businessDate,
-        status: 'OPEN',
-        openingTime: '10:00 AM',
-        openingCash: 0,
-        manualDailyTotal: dailyTotal,
-        manualAdjustmentNote: note,
-        manualUpdatedAt: nowMs,
-        manualUpdatedBy: actorEmail,
-        createdAt: nowMs,
-        updatedAt: nowMs,
-      });
+      await setDoc(
+        dayRef,
+        {
+          businessDate,
+          status: 'OPEN',
+          openingTime: '10:00 AM',
+          openingCash: 0,
+          manualDailyTotal: dailyTotal,
+          manualAdjustmentNote: note,
+          manualUpdatedAt: nowMs,
+          manualUpdatedBy: actorEmail,
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        },
+        { merge: true }
+      );
     }
 
     void logActivity(
