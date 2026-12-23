@@ -819,7 +819,7 @@ export async function releaseExpiredStationSession(stationId: string): Promise<b
     });
 
     if (releasedInfo) {
-      await logActivity(
+      void logActivity(
         actorEmail,
         'SYSTEM',
         'AUTO_COMPLETE_SESSION',
@@ -1118,7 +1118,7 @@ export async function startStationSession(params: {
     rethrowDomainOrFirestoreError(err, OperationType.WRITE, `stations/${params.station.id}`);
   }
 
-  await logActivity(
+  void logActivity(
     actorEmail,
     params.actorRole,
     'START_SESSION',
@@ -1157,7 +1157,7 @@ export async function pauseStationSession(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `stations/${station.id}`);
   }
-  await logActivity(actorEmail, actorRole, 'PAUSE_SESSION', 'station', station.id, `Paused ${station.name}`);
+  void logActivity(actorEmail, actorRole, 'PAUSE_SESSION', 'station', station.id, `Paused ${station.name}`);
 }
 
 export async function resumeStationSession(
@@ -1191,7 +1191,7 @@ export async function resumeStationSession(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `stations/${station.id}`);
   }
-  await logActivity(actorEmail, actorRole, 'RESUME_SESSION', 'station', station.id, `Resumed ${station.name}`);
+  void logActivity(actorEmail, actorRole, 'RESUME_SESSION', 'station', station.id, `Resumed ${station.name}`);
 }
 
 export async function extendStationSession(
@@ -1238,7 +1238,7 @@ export async function extendStationSession(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `stations/${station.id}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'EXTEND_SESSION',
@@ -1271,7 +1271,7 @@ export async function acknowledgeStationAlarm(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `stations/${station.id}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'ACKNOWLEDGE_ALARM',
@@ -1322,7 +1322,7 @@ export async function stopStationForCheckout(
     handleFirestoreError(err, OperationType.UPDATE, `stations/${station.id}`);
   }
 
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'STOP_SESSION',
@@ -1351,7 +1351,7 @@ export async function toggleStationMaintenance(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `stations/${station.id}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'TOGGLE_MAINTENANCE',
@@ -1493,7 +1493,7 @@ export async function moveActiveStation(
     rethrowDomainOrFirestoreError(err, OperationType.WRITE, `stations/${stationId}/move`);
   }
 
-  await logActivity(
+  void logActivity(
     actorEmail,
     'STAFF',
     'MOVE_STATION',
@@ -1583,7 +1583,7 @@ export async function completeAndFreeStationNoRefund(
     rethrowDomainOrFirestoreError(err, OperationType.WRITE, `stations/${stationId}/complete_free`);
   }
 
-  await logActivity(
+  void logActivity(
     actorEmail,
     'STAFF',
     'FINISH_EARLY_NO_REFUND',
@@ -1613,9 +1613,16 @@ export async function processPosCheckout(params: {
   paymentMethod: PaymentMethod;
   staffEmail: string;
   actorRole: StaffRole;
+  preloadedPublicSettings?: PublicSettings;
+  preloadedGame?: Game;
+  preloadedCustomer?: Customer;
+  preloadedCustomers?: Customer[];
+  preloadedMasterInvoice?: Invoice;
+  skipMasterInvoiceLookup?: boolean;
 }): Promise<{ invoice: Invoice; checkoutMeta: PosCheckoutMeta }> {
   const actorEmail = requireStaffAuthEmail();
-  const { publicSettings } = await fetchPublicAndAdminSettings();
+  const publicSettings =
+    params.preloadedPublicSettings || (await fetchPublicAndAdminSettings()).publicSettings;
 
   const customerName = (params.customerName.trim() || 'Walk-in Customer').slice(0, 100);
   const cleanPhone = sanitizePhone(params.customerPhone);
@@ -1625,38 +1632,74 @@ export async function processPosCheckout(params: {
   const mobileAmount = Math.max(0, Math.round(Number(params.mobileAmount) || 0));
   const keepActiveStationRunning = Boolean(params.keepActiveStationRunning);
 
-  let startGameObj: Game | undefined;
   const startingNewSession = Boolean(
     params.startGameSession?.gameId &&
       params.station &&
       params.station.status === 'AVAILABLE' &&
       !params.booking
   );
-  if (startingNewSession && params.startGameSession?.gameId) {
-    const gSnap = await getDoc(doc(db, 'games', params.startGameSession.gameId));
-    if (!gSnap.exists()) {
+
+  // Resolve game, customer, and existing master invoice from live in-memory state first
+  // (zero extra Firestore round-trips on the happy path).
+  const needsGameRead = Boolean(
+    startingNewSession &&
+      params.startGameSession?.gameId &&
+      (!params.preloadedGame || params.preloadedGame.id !== params.startGameSession.gameId)
+  );
+  const needsMasterInvoiceRead = Boolean(
+    params.booking &&
+      !startingNewSession &&
+      !params.preloadedMasterInvoice &&
+      !params.skipMasterInvoiceLookup
+  );
+
+  let startGameObj: Game | undefined =
+    startingNewSession && params.preloadedGame?.id === params.startGameSession?.gameId
+      ? params.preloadedGame
+      : undefined;
+
+  let existingMasterInvoice: Invoice | undefined = params.preloadedMasterInvoice;
+  let preloadedCustomer: Customer | undefined = params.preloadedCustomer;
+
+  if (!preloadedCustomer && params.booking?.customerId && params.preloadedCustomers) {
+    preloadedCustomer = params.preloadedCustomers.find((c) => c.id === params.booking!.customerId);
+  }
+  if (!preloadedCustomer && cleanPhone !== 'Walk-in' && params.preloadedCustomers) {
+    preloadedCustomer = params.preloadedCustomers.find((c) => c.phone === cleanPhone);
+  }
+
+  const needsCustomerRead = Boolean(
+    !preloadedCustomer &&
+      !params.preloadedCustomers &&
+      params.booking?.customerId
+  );
+
+  // Execute any fallback reads in parallel instead of sequentially
+  const [gameSnap, custSnap, invSnap] = await Promise.all([
+    needsGameRead && params.startGameSession?.gameId
+      ? getDoc(doc(db, 'games', params.startGameSession.gameId))
+      : Promise.resolve(null),
+    needsCustomerRead && params.booking?.customerId
+      ? getDoc(doc(db, 'customers', params.booking.customerId))
+      : Promise.resolve(null),
+    needsMasterInvoiceRead && params.booking
+      ? getDocs(
+          query(collection(db, 'invoices'), where('bookingId', '==', params.booking.id), limit(10))
+        )
+      : Promise.resolve(null),
+  ]);
+
+  if (gameSnap) {
+    if (!gameSnap.exists()) {
       throw new Error('Selected game not found.');
     }
-    startGameObj = normalizeDoc<Game>(gSnap.id, gSnap.data());
+    startGameObj = normalizeDoc<Game>(gameSnap.id, gameSnap.data());
   }
-
-  let preloadedCustomer: Customer | undefined;
-  if (params.booking?.customerId) {
-    const cSnap = await getDoc(doc(db, 'customers', params.booking.customerId));
-    if (cSnap.exists()) {
-      preloadedCustomer = normalizeDoc<Customer>(cSnap.id, cSnap.data());
-    }
+  if (custSnap && custSnap.exists()) {
+    preloadedCustomer = normalizeDoc<Customer>(custSnap.id, custSnap.data());
   }
-  if (!preloadedCustomer && (params.customerPhone.trim() || startingNewSession)) {
-    preloadedCustomer = await upsertCustomerInFirestore(customerName, cleanPhone);
-  }
-
-  let existingMasterInvoice: Invoice | undefined;
-  if (params.booking && !startingNewSession) {
-    const invQ = await getDocs(
-      query(collection(db, 'invoices'), where('bookingId', '==', params.booking.id), limit(10))
-    );
-    for (const d of invQ.docs) {
+  if (invSnap) {
+    for (const d of invSnap.docs) {
       const inv = normalizeDoc<Invoice>(d.id, d.data());
       if (inv.paymentStatus !== 'REFUNDED') {
         existingMasterInvoice = inv;
@@ -1665,25 +1708,46 @@ export async function processPosCheckout(params: {
     }
   }
 
+  // If this checkout needs a brand-new customer record, write it atomically inside
+  // the SAME batch/transaction instead of making a separate round-trip!
+  const shouldCreateCustomer = Boolean(
+    !preloadedCustomer && (params.customerPhone.trim() || startingNewSession)
+  );
+  const newCustomerToCreate: Customer | undefined = shouldCreateCustomer
+    ? {
+        id: generateId('cust'),
+        name: customerName,
+        phone: cleanPhone,
+        totalVisits: 0,
+        totalSpent: 0,
+        outstandingDue: 0,
+        notes: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+    : undefined;
+  const effectiveCustomer = preloadedCustomer || newCustomerToCreate;
+
+  const validCart = params.cartItems
+    .map((line) => ({
+      product: line.product,
+      quantity: Math.max(0, Math.round(Number(line.quantity) || 0)),
+    }))
+    .filter((line) => line.quantity > 0);
+
   let targetInvoice!: Invoice;
   let checkoutMeta!: PosCheckoutMeta;
 
-  try {
-    await runTransaction(db, async (tx) => {
-      const resolvedCart: { product: Product; quantity: number }[] = [];
-      for (const line of params.cartItems) {
-        const qty = Math.max(0, Math.round(Number(line.quantity) || 0));
-        if (qty <= 0) continue;
-        const pSnap = await tx.get(doc(db, 'products', line.product.id));
-        if (!pSnap.exists()) {
-          throw new DomainError(`Product not found (${line.product.name}).`);
-        }
-        const prod = normalizeDoc<Product>(pSnap.id, pSnap.data());
-        if (prod.stockQuantity < qty) {
-          throw new DomainError(`Insufficient stock for ${prod.name}. Available: ${prod.stockQuantity}`);
-        }
-        resolvedCart.push({ product: prod, quantity: qty });
-      }
+  type AtomicWriter = {
+    set: (ref: ReturnType<typeof doc>, data: unknown) => void;
+    update: (ref: ReturnType<typeof doc>, data: Record<string, unknown>) => void;
+    delete: (ref: ReturnType<typeof doc>) => void;
+  };
+
+  const applyCheckoutWrites = (
+    writer: AtomicWriter,
+    resolvedCart: { product: Product; quantity: number }[]
+  ) => {
 
       const items: InvoiceItem[] = [];
       if (gamingCharge > 0 && params.station) {
@@ -1755,7 +1819,7 @@ export async function processPosCheckout(params: {
           bookingCode: newBookingCode,
           tokenNumber: newTokenNumber,
           source: 'WALKIN_POS',
-          customerId: preloadedCustomer?.id,
+          customerId: effectiveCustomer?.id,
           customerName,
           customerPhone: cleanPhone,
           stationId: params.station.id,
@@ -1782,12 +1846,12 @@ export async function processPosCheckout(params: {
           createdAt: nowMs,
           updatedAt: nowMs,
         };
-        tx.set(
+        writer.set(
           doc(db, 'bookings', newBookingId),
           cleanForFirestore(startedBooking as unknown as Record<string, unknown>)
         );
 
-        tx.update(doc(db, 'stations', params.station.id), {
+        writer.update(doc(db, 'stations', params.station.id), {
           status: 'RUNNING',
           currentBookingId: newBookingId,
           selectedGameId: startGameObj.id,
@@ -1802,7 +1866,7 @@ export async function processPosCheckout(params: {
           updatedAt: nowMs,
         });
 
-        tx.set(doc(db, 'availability_slots', `slot_${newBookingId}`), {
+        writer.set(doc(db, 'availability_slots', `slot_${newBookingId}`), {
           bookingId: newBookingId,
           stationId: params.station.id,
           bookingDate: today,
@@ -1858,7 +1922,7 @@ export async function processPosCheckout(params: {
           outstandingBalance: nextOutstanding,
           paymentStatus: nextOutstanding === 0 ? 'PAID' : 'PARTIAL',
         };
-        tx.update(
+        writer.update(
           doc(db, 'invoices', existingMasterInvoice.id),
           cleanForFirestore(updatedInvoice as unknown as Record<string, unknown>)
         );
@@ -1872,7 +1936,7 @@ export async function processPosCheckout(params: {
           ...(activeOrStartedBooking?.tokenNumber
             ? { tokenNumber: activeOrStartedBooking.tokenNumber }
             : {}),
-          ...(preloadedCustomer?.id ? { customerId: preloadedCustomer.id } : {}),
+          ...(effectiveCustomer?.id ? { customerId: effectiveCustomer.id } : {}),
           customerName,
           customerPhone: cleanPhone,
           ...(params.station?.stationNumber ? { stationNumber: params.station.stationNumber } : {}),
@@ -1891,7 +1955,7 @@ export async function processPosCheckout(params: {
           staffEmail: actorEmail,
           createdAt: nowMs,
         };
-        tx.set(
+        writer.set(
           doc(db, 'invoices', invoiceId),
           cleanForFirestore(invoice as unknown as Record<string, unknown>)
         );
@@ -1904,11 +1968,11 @@ export async function processPosCheckout(params: {
       for (const item of resolvedCart) {
         const prevStock = item.product.stockQuantity;
         const newStock = Math.max(0, prevStock - item.quantity);
-        tx.update(doc(db, 'products', item.product.id), {
+        writer.update(doc(db, 'products', item.product.id), {
           stockQuantity: newStock,
           updatedAt: nowMs,
         });
-        tx.set(doc(db, 'inventory_transactions', generateId('invtx')), {
+        writer.set(doc(db, 'inventory_transactions', generateId('invtx')), {
           productId: item.product.id,
           productName: item.product.name.slice(0, 120),
           type: 'SALE',
@@ -1924,7 +1988,7 @@ export async function processPosCheckout(params: {
 
       if (appliedTowardBill > 0) {
         if (params.paymentMethod === 'CASH') {
-          tx.set(doc(db, 'cash_movements', generateId('mov')), {
+          writer.set(doc(db, 'cash_movements', generateId('mov')), {
             businessDate: today,
             type: 'SALE_CASH',
             amount: appliedTowardBill,
@@ -1937,7 +2001,7 @@ export async function processPosCheckout(params: {
             createdAt: nowMs,
           });
         } else if (params.paymentMethod === 'MOBILE') {
-          tx.set(doc(db, 'cash_movements', generateId('mov')), {
+          writer.set(doc(db, 'cash_movements', generateId('mov')), {
             businessDate: today,
             type: 'SALE_MOBILE',
             amount: appliedTowardBill,
@@ -1950,7 +2014,7 @@ export async function processPosCheckout(params: {
           const mobileApplied = Math.min(appliedTowardBill, mobileAmount);
           const cashApplied = Math.max(0, appliedTowardBill - mobileApplied);
           if (cashApplied > 0) {
-            tx.set(doc(db, 'cash_movements', generateId('mov')), {
+            writer.set(doc(db, 'cash_movements', generateId('mov')), {
               businessDate: today,
               type: 'SALE_CASH',
               amount: cashApplied,
@@ -1961,7 +2025,7 @@ export async function processPosCheckout(params: {
             });
           }
           if (mobileApplied > 0) {
-            tx.set(doc(db, 'cash_movements', generateId('mov')), {
+            writer.set(doc(db, 'cash_movements', generateId('mov')), {
               businessDate: today,
               type: 'SALE_MOBILE',
               amount: mobileApplied,
@@ -1975,7 +2039,7 @@ export async function processPosCheckout(params: {
       }
 
       if (params.station && !startingNewSession && !keepActiveStationRunning) {
-        tx.update(doc(db, 'stations', params.station.id), {
+        writer.update(doc(db, 'stations', params.station.id), {
           status: 'AVAILABLE',
           currentBookingId: '',
           selectedGameId: '',
@@ -1997,9 +2061,9 @@ export async function processPosCheckout(params: {
             bookingUpdate.prepaidGamingAmount =
               (params.booking.prepaidGamingAmount || 0) + gamingCharge;
           }
-          tx.update(doc(db, 'bookings', params.booking.id), bookingUpdate);
+          writer.update(doc(db, 'bookings', params.booking.id), bookingUpdate);
         } else {
-          tx.update(doc(db, 'bookings', params.booking.id), {
+          writer.update(doc(db, 'bookings', params.booking.id), {
             status: 'COMPLETED',
             endedAtMs: params.booking.endedAtMs || nowMs,
             gamingCharge: (params.booking.prepaidGamingAmount || 0) + gamingCharge,
@@ -2007,12 +2071,27 @@ export async function processPosCheckout(params: {
             paymentStatus: outstandingBalance === 0 ? 'PAID' : 'PARTIAL',
             updatedAt: nowMs,
           });
-          tx.delete(doc(db, 'availability_slots', `slot_${params.booking.id}`));
+          writer.delete(doc(db, 'availability_slots', `slot_${params.booking.id}`));
         }
       }
 
-      if (preloadedCustomer) {
-        tx.update(doc(db, 'customers', preloadedCustomer.id), {
+      if (newCustomerToCreate) {
+        writer.set(
+          doc(db, 'customers', newCustomerToCreate.id),
+          cleanForFirestore({
+            ...newCustomerToCreate,
+            totalVisits: 1,
+            totalSpent: appliedTowardBill,
+            outstandingDue: outstandingBalance,
+            updatedAt: nowMs,
+          } as unknown as Record<string, unknown>)
+        );
+      } else if (preloadedCustomer) {
+        writer.update(doc(db, 'customers', preloadedCustomer.id), {
+          name:
+            customerName !== 'Walk-in Customer' && preloadedCustomer.name === 'Walk-in Customer'
+              ? customerName
+              : preloadedCustomer.name,
           totalVisits: existingMasterInvoice
             ? preloadedCustomer.totalVisits || 1
             : (preloadedCustomer.totalVisits || 0) + 1,
@@ -2030,12 +2109,58 @@ export async function processPosCheckout(params: {
         nowCashGiven: amountReceived,
         nowCashback: changeReturned,
       };
-    });
+  };
+
+  try {
+    if (validCart.length === 0) {
+      // Fast path: Gaming-only checkout needs ZERO transaction reads — single atomic batch commit!
+      const batch = writeBatch(db);
+      applyCheckoutWrites(
+        {
+          set: (ref, data) => batch.set(ref, data as Record<string, unknown>),
+          update: (ref, data) => batch.update(ref, data),
+          delete: (ref) => batch.delete(ref),
+        },
+        []
+      );
+      await batch.commit();
+    } else {
+      // Food/Drink cart checkout: read ALL products in parallel inside the atomic transaction
+      await runTransaction(db, async (tx) => {
+        const snaps = await Promise.all(
+          validCart.map((line) => tx.get(doc(db, 'products', line.product.id)))
+        );
+        const resolvedCart: { product: Product; quantity: number }[] = [];
+        for (let i = 0; i < validCart.length; i++) {
+          const line = validCart[i];
+          const pSnap = snaps[i];
+          if (!pSnap.exists()) {
+            throw new DomainError(`Product not found (${line.product.name}).`);
+          }
+          const prod = normalizeDoc<Product>(pSnap.id, pSnap.data());
+          if (prod.stockQuantity < line.quantity) {
+            throw new DomainError(
+              `Insufficient stock for ${prod.name}. Available: ${prod.stockQuantity}`
+            );
+          }
+          resolvedCart.push({ product: prod, quantity: line.quantity });
+        }
+        applyCheckoutWrites(
+          {
+            set: (ref, data) => tx.set(ref, data as Record<string, unknown>),
+            update: (ref, data) => tx.update(ref, data),
+            delete: (ref) => tx.delete(ref),
+          },
+          resolvedCart
+        );
+      });
+    }
   } catch (err) {
     rethrowDomainOrFirestoreError(err, OperationType.WRITE, 'pos_checkout');
   }
 
-  await logActivity(
+  // Non-blocking audit log so checkout finishes immediately
+  void logActivity(
     actorEmail,
     params.actorRole,
     'POS_CHECKOUT',
@@ -2113,7 +2238,7 @@ export async function acceptPreBooking(
     handleFirestoreError(err, OperationType.WRITE, `bookings/${booking.id}/accept`);
   }
 
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'ACCEPT_PREBOOKING',
@@ -2143,7 +2268,7 @@ export async function updatePreBookingStatus(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `bookings/${booking.id}/status`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     `PREBOOKING_${newStatus}`,
@@ -2206,7 +2331,7 @@ export async function reschedulePreBooking(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `bookings/${booking.id}/reschedule`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'RESCHEDULE_PREBOOKING',
@@ -2252,7 +2377,7 @@ export async function restockOrAdjustProduct(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `products/${product.id}/restock`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     `INVENTORY_${txType}`,
@@ -2302,7 +2427,7 @@ export async function issueRefundOnInvoice(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `invoices/${invoice.id}/refund`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'ISSUE_REFUND',
@@ -2345,7 +2470,7 @@ export async function collectCustomerDue(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `customers/${customer.id}/due`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'COLLECT_DUE',
@@ -2403,7 +2528,7 @@ export async function openBusinessDay(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `business_days/${businessDate}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'OPEN_BUSINESS_DAY',
@@ -2610,7 +2735,7 @@ export async function closeBusinessDay(
     handleFirestoreError(err, OperationType.WRITE, `business_days/${snapshot.businessDate}/close`);
   }
 
-  await logActivity(
+  void logActivity(
     actorEmail,
     actorRole,
     'CLOSE_BUSINESS_DAY',
@@ -2680,7 +2805,7 @@ export async function updateDailyTotalOverride(params: {
   try {
     if (params.deleteEntry || params.resetToAuto) {
       await clearManualEntryForDate(businessDate, actorEmail, nowMs);
-      await logActivity(
+      void logActivity(
         actorEmail,
         'STAFF',
         params.deleteEntry ? 'DELETE_LEDGER_ENTRY' : 'RESET_DAILY_TOTAL',
@@ -2743,7 +2868,7 @@ export async function updateDailyTotalOverride(params: {
       });
     }
 
-    await logActivity(
+    void logActivity(
       actorEmail,
       'STAFF',
       'EDIT_DAILY_TOTAL',
@@ -2928,7 +3053,7 @@ export async function importOwnerLedgerEntries(
     handleFirestoreError(err, OperationType.WRITE, 'business_days/import');
   }
 
-  await logActivity(
+  void logActivity(
     actorEmail,
     'STAFF',
     'IMPORT_OWNER_LEDGER',
@@ -2963,7 +3088,7 @@ export async function addCashMovementRecord(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `cash_movements/${movId}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'STAFF',
     `CASH_${params.type}`,
@@ -3011,7 +3136,7 @@ export async function saveGameRecord(game: Partial<Game>): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `games/${id}`);
   }
-  await logActivity(actorEmail, 'MANAGER', 'SAVE_GAME', 'game', id, `Saved game ${name}`);
+  void logActivity(actorEmail, 'MANAGER', 'SAVE_GAME', 'game', id, `Saved game ${name}`);
 }
 
 export async function toggleGameRecord(gameId: string): Promise<void> {
@@ -3032,7 +3157,7 @@ export async function toggleGameRecord(gameId: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `games/${gameId}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'MANAGER',
     'TOGGLE_GAME',
@@ -3049,7 +3174,7 @@ export async function deleteGameRecord(gameId: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `games/${gameId}`);
   }
-  await logActivity(actorEmail, 'MANAGER', 'DELETE_GAME', 'game', gameId, `Deleted game ${gameId}`);
+  void logActivity(actorEmail, 'MANAGER', 'DELETE_GAME', 'game', gameId, `Deleted game ${gameId}`);
 }
 
 export async function saveProductRecord(product: Partial<Product>): Promise<void> {
@@ -3087,7 +3212,7 @@ export async function saveProductRecord(product: Partial<Product>): Promise<void
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `products/${id}`);
   }
-  await logActivity(actorEmail, 'MANAGER', 'SAVE_PRODUCT', 'product', id, `Saved product ${name}`);
+  void logActivity(actorEmail, 'MANAGER', 'SAVE_PRODUCT', 'product', id, `Saved product ${name}`);
 }
 
 export async function toggleProductRecord(productId: string): Promise<void> {
@@ -3108,7 +3233,7 @@ export async function toggleProductRecord(productId: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `products/${productId}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'MANAGER',
     'TOGGLE_PRODUCT',
@@ -3125,7 +3250,7 @@ export async function deleteProductRecord(productId: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `products/${productId}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'MANAGER',
     'DELETE_PRODUCT',
@@ -3182,7 +3307,7 @@ export async function saveMediaAsset(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `media_gallery/${id}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'MANAGER',
     'UPLOAD_MEDIA',
@@ -3221,7 +3346,7 @@ export async function assignMediaTarget(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/public');
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'MANAGER',
     `SET_${params.target}`,
@@ -3238,7 +3363,7 @@ export async function deleteMediaAsset(assetId: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `media_gallery/${assetId}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'MANAGER',
     'DELETE_MEDIA',
@@ -3282,7 +3407,7 @@ export async function savePublicSettingsRecord(settings: Partial<PublicSettings>
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/public');
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'MANAGER',
     'UPDATE_WEBSITE_SETTINGS',
@@ -3323,7 +3448,7 @@ export async function saveAdminSettingsRecord(settings: Partial<AdminSettings>):
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/admin');
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'MANAGER',
     'UPDATE_ADMIN_SETTINGS',
@@ -3416,7 +3541,7 @@ export async function restoreBackupPayload(payload: unknown, fileName: string): 
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'backup/restore');
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'SUPER_ADMIN',
     'RESTORE_BACKUP',
@@ -3523,7 +3648,7 @@ export async function saveStaffMember(
   } catch (err) {
     rethrowDomainOrFirestoreError(err, OperationType.WRITE, `staff/${cleanEmail}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'SUPER_ADMIN',
     'SAVE_STAFF',
@@ -3548,7 +3673,7 @@ export async function deleteStaffMember(
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `staff/${cleanEmail}`);
   }
-  await logActivity(
+  void logActivity(
     actorEmail,
     'SUPER_ADMIN',
     'DELETE_STAFF',
@@ -3987,7 +4112,7 @@ export async function adminCreateMemberPin(params: {
       createdAt: nowMs,
     };
     await setDoc(pinRef, cleanForFirestore(payload as unknown as Record<string, unknown>));
-    await logActivity(
+    void logActivity(
       actorEmail,
       'STAFF',
       'CREATE_MEMBER_PIN',
@@ -4008,7 +4133,7 @@ export async function adminCancelMemberPin(pinId: string): Promise<void> {
     await updateDoc(doc(db, 'member_pins', pinId), {
       status: 'CANCELLED',
     });
-    await logActivity(actorEmail, 'STAFF', 'CANCEL_MEMBER_PIN', 'member_pin', pinId, `Cancelled PIN ${pinId}`);
+    void logActivity(actorEmail, 'STAFF', 'CANCEL_MEMBER_PIN', 'member_pin', pinId, `Cancelled PIN ${pinId}`);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `member_pins/${pinId}`);
   }
@@ -4122,7 +4247,8 @@ export async function adminAdjustMemberHours(params: {
     rethrowDomainOrFirestoreError(err, OperationType.WRITE, `members/${params.memberId}/adjust`);
   }
 
-  await logActivity(
+  // Non-blocking audit log so manual member hour top-up completes instantly
+  void logActivity(
     actorEmail,
     'STAFF',
     'MEMBER_HOURS_ADJUST',
@@ -4142,7 +4268,7 @@ export async function adminToggleMemberActive(memberId: string, isActive: boolea
       isActive,
       updatedAt: Date.now(),
     });
-    await logActivity(
+    void logActivity(
       actorEmail,
       'STAFF',
       'TOGGLE_MEMBER_ACTIVE',
@@ -4336,7 +4462,7 @@ export async function adminAcceptMemberPlayRequest(params: {
     rethrowDomainOrFirestoreError(err, OperationType.WRITE, `member_requests/${params.requestId}/accept`);
   }
 
-  await logActivity(
+  void logActivity(
     actorEmail,
     'STAFF',
     'ACCEPT_MEMBER_PLAY',
@@ -4363,7 +4489,7 @@ export async function adminRejectMemberPlayRequest(
       updatePayload.note = reason.trim().slice(0, 280);
     }
     await updateDoc(doc(db, 'member_requests', requestId), updatePayload);
-    await logActivity(
+    void logActivity(
       actorEmail,
       'STAFF',
       'REJECT_MEMBER_PLAY',

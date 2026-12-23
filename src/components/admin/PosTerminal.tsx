@@ -878,6 +878,11 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         paymentMethod: 'CASH',
         staffEmail: staffProfile.email,
         actorRole: staffProfile.role,
+        preloadedPublicSettings: publicSettings,
+        preloadedGame: startGameSessionPayload ? activeAutoGame?.game : undefined,
+        preloadedCustomers: customers,
+        preloadedMasterInvoice: checkoutBooking ? activeMasterInvoice : undefined,
+        skipMasterInvoiceLookup: Boolean(checkoutBooking && !activeMasterInvoice),
       });
       setCart([]);
       setDiscountAmount(0);
