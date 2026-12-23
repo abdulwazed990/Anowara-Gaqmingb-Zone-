@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "ANOWARA GAMING ZONE",
-  "short_name": "AGZ Admin",
+  "name": "Anowara Gaming",
+  "short_name": "Anowara Gaming",
   "description": "PlayStation Lounge POS, Live Station Timers, and Instant Alarm Notifications.",
   "start_url": "/#admin",
   "scope": "/",

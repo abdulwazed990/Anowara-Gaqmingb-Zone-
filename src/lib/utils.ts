@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import type {
   BillingRoundingPolicy,
   DailyReportSnapshot,
@@ -503,7 +502,7 @@ class AlarmSoundManager {
   private playSirenAndVibrate(): void {
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate([700, 150, 700, 150, 900]);
+        navigator.vibrate([900, 150, 900, 150, 1200]);
       }
     } catch {
       // Vibration unsupported (e.g., iOS Safari browser tab)
@@ -555,16 +554,17 @@ class AlarmSoundManager {
 
 export const alarmAudio = new AlarmSoundManager();
 
-export function downloadDailyReportPDF(
+export async function downloadDailyReportPDF(
   report: DailyReportSnapshot,
   settings: PublicSettings
-): void {
+): Promise<void> {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   let y = 16;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
-  doc.text(settings.businessName || 'ANOWARA GAMING ZONE', 15, y);
+  doc.text(settings.businessName || 'Anowara Gaming', 15, y);
   y += 6;
 
   doc.setFont('helvetica', 'normal');

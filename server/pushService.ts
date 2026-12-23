@@ -294,6 +294,7 @@ async function broadcastPush(payload: PushMessagePayload): Promise<{ sent: numbe
           urgency: 'high',
           headers: {
             'apns-priority': '10',
+            'apns-push-type': 'alert',
           },
         });
         item.lastSuccessAt = Date.now();
@@ -478,7 +479,7 @@ export function registerPushRoutes(app: Express): void {
     }
 
     const payload: PushMessagePayload = {
-      title: 'TEST ALARM — ANOWARA GAMING ZONE',
+      title: 'TEST ALARM — Anowara Gaming',
       body: 'If your phone vibrated & rang with screen locked, background alerts are working 100%!',
       tag: `agz-test-${Date.now()}`,
       url: '/#admin',
@@ -559,7 +560,7 @@ export function registerPushRoutes(app: Express): void {
   });
 
   app.post('/api/push/notify', verifyStaffFirebaseToken, async (req, res) => {
-    const title = String(req.body?.title || 'ANOWARA GAMING ZONE Alert').slice(0, 90);
+    const title = String(req.body?.title || 'Anowara Gaming Alert').slice(0, 90);
     const body = String(req.body?.body || 'Open Admin POS to review.').slice(0, 180);
     const tag = String(req.body?.tag || `agz-evt-${Date.now()}`).slice(0, 80);
     const stationId = String(req.body?.stationId || '').slice(0, 40);

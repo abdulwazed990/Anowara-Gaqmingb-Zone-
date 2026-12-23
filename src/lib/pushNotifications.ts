@@ -17,9 +17,19 @@ export interface PushStatusInfo {
   lastBroadcastError?: string;
 }
 
+export interface PushReadinessInfo {
+  isIOS: boolean;
+  isStandalone: boolean;
+  supported: boolean;
+  permission: NotificationPermission | 'unsupported';
+}
+
 export function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
-  return /iphone|ipad|ipod/i.test(navigator.userAgent);
+  return (
+    /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
 }
 
 export function isStandalonePWA(): boolean {
@@ -39,11 +49,20 @@ export function isPushSupported(): boolean {
   );
 }
 
+export function getPushReadiness(): PushReadinessInfo {
+  return {
+    isIOS: isIOSDevice(),
+    isStandalone: isStandalonePWA(),
+    supported: isPushSupported(),
+    permission: typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
+  };
+}
+
 export function getDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Admin Phone';
   const ua = navigator.userAgent;
-  if (/iPhone/i.test(ua)) return 'iPhone (AGZ Admin)';
-  if (/iPad/i.test(ua)) return 'iPad (AGZ Admin)';
+  if (/iPhone/i.test(ua)) return 'iPhone (Anowara Gaming)';
+  if (/iPad/i.test(ua)) return 'iPad (Anowara Gaming)';
   if (/Android/i.test(ua)) return 'Android Phone';
   return 'Admin Computer';
 }
@@ -121,10 +140,76 @@ export async function registerAppServiceWorker(): Promise<ServiceWorkerRegistrat
   }
 }
 
+async function waitForActiveServiceWorker(timeoutMs = 8000): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    await registerAppServiceWorker();
+    const reg = await Promise.race<ServiceWorkerRegistration | null>([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    if (reg?.active) return reg;
+    const existing = await navigator.serviceWorker.getRegistration('/');
+    if (existing?.active) return existing;
+    return reg;
+  } catch {
+    return null;
+  }
+}
+
+function keysEqual(a: ArrayBuffer | null, b: Uint8Array<ArrayBuffer>): boolean {
+  if (!a) return false;
+  const view = new Uint8Array(a);
+  if (view.length !== b.length) return false;
+  for (let i = 0; i < view.length; i++) {
+    if (view[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function subscribeWithFreshVapidKey(
+  reg: ServiceWorkerRegistration,
+  publicKey: string
+): Promise<PushSubscription> {
+  const applicationServerKey = urlBase64ToUint8Array(publicKey);
+  const existing = await reg.pushManager.getSubscription();
+  if (existing) {
+    const existingKey = existing.options?.applicationServerKey ?? null;
+    if (existingKey && !keysEqual(existingKey, applicationServerKey)) {
+      try {
+        await existing.unsubscribe();
+      } catch {
+        // Proceed to subscribe fresh
+      }
+    } else {
+      return existing;
+    }
+  }
+
+  try {
+    return await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey,
+    });
+  } catch (firstErr) {
+    // Retry once after unsubscribing any stale subscription (common on iOS after key/app updates)
+    const stale = await reg.pushManager.getSubscription().catch(() => null);
+    if (stale) {
+      await stale.unsubscribe().catch(() => undefined);
+      return await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      });
+    }
+    throw firstErr;
+  }
+}
+
 export async function getCurrentPushSubscription(): Promise<PushSubscription | null> {
   if (!isPushSupported()) return null;
   try {
-    const reg = await navigator.serviceWorker.ready;
+    const reg = await waitForActiveServiceWorker(4000);
+    if (!reg) return null;
     return await reg.pushManager.getSubscription();
   } catch {
     return null;
@@ -145,18 +230,14 @@ export async function ensurePushSubscriptionSynced(): Promise<boolean> {
   if (!auth.currentUser) return false;
 
   try {
-    const reg = (await registerAppServiceWorker()) || (await navigator.serviceWorker.ready);
-    let sub = await reg.pushManager.getSubscription();
+    const reg = await waitForActiveServiceWorker(6000);
+    if (!reg) return false;
 
-    if (!sub) {
-      const keyResp = await fetch('/api/push/public-key');
-      if (!keyResp.ok) return false;
-      const { publicKey } = (await keyResp.json()) as { publicKey: string };
-      sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey),
-      });
-    }
+    const keyResp = await fetch('/api/push/public-key');
+    if (!keyResp.ok) return false;
+    const { publicKey } = (await keyResp.json()) as { publicKey: string };
+
+    const sub = await subscribeWithFreshVapidKey(reg, publicKey);
 
     const statusResp = await authorizedPushFetch(
       `/api/push/status?endpoint=${encodeURIComponent(sub.endpoint)}`
@@ -190,32 +271,48 @@ export async function enableBackgroundPushNotifications(): Promise<{
         ok: false,
         totalDevices: 0,
         message:
-          'iPhone-e background notification & vibration on korte age Safari diye Share → Add to Home Screen kore AGZ Admin app ta open korun!',
+          'iPhone-e background notification & vibration ON korte age Safari diye Share → Add to Home Screen kore "Anowara Gaming" app ta open korun!',
       };
     }
     return {
       ok: false,
       totalDevices: 0,
-      message: 'Ei browser-e Web Push notification support nei.',
+      message:
+        'Ei browser-e Web Push notification support nei. iPhone 15 Plus-e iOS 16.4+ Safari Home Screen App diye open korun.',
     };
   }
 
-  const token = await getStaffIdToken();
-  if (!token) {
-    return {
-      ok: false,
-      totalDevices: 0,
-      message: 'Age Admin username & password diye login korun.',
-    };
+  // IMPORTANT FOR iOS SAFARI / PWA:
+  // Request notification permission SYNCHRONOUSLY inside the user tap BEFORE ANY `await`!
+  // Otherwise iOS silently discards the user gesture and refuses to prompt.
+  let permission: NotificationPermission = Notification.permission;
+  if (permission === 'default') {
+    try {
+      permission = await Notification.requestPermission();
+    } catch {
+      return {
+        ok: false,
+        totalDevices: 0,
+        message:
+          'iPhone notification permission dialog open hoyni. Anowara Gaming Home Screen app bondho kore abr open kore button tap korun.',
+      };
+    }
   }
 
-  const permission = await Notification.requestPermission();
   if (permission !== 'granted') {
     return {
       ok: false,
       totalDevices: 0,
       message:
-        'Notification permission block kora hoyeche. iPhone Settings → Notifications → AGZ Admin → Allow Notifications ON korun.',
+        'Notification permission BLOCK kora ache. iPhone Settings → Notifications → Anowara Gaming → Allow Notifications, Sounds & Lock Screen ON korun.',
+    };
+  }
+
+  if (!auth.currentUser) {
+    return {
+      ok: false,
+      totalDevices: 0,
+      message: 'Age Admin username & password diye login korun.',
     };
   }
 
@@ -225,13 +322,25 @@ export async function enableBackgroundPushNotifications(): Promise<{
   }
   const { publicKey } = (await keyResp.json()) as { publicKey: string };
 
-  const reg = (await registerAppServiceWorker()) || (await navigator.serviceWorker.ready);
-  let sub = await reg.pushManager.getSubscription();
-  if (!sub) {
-    sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey),
-    });
+  const reg = await waitForActiveServiceWorker(10000);
+  if (!reg) {
+    return {
+      ok: false,
+      totalDevices: 0,
+      message: 'Background alert service start hote delay hocche. 2 second pore abr tap korun.',
+    };
+  }
+
+  let sub: PushSubscription;
+  try {
+    sub = await subscribeWithFreshVapidKey(reg, publicKey);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Push subscribe error';
+    return {
+      ok: false,
+      totalDevices: 0,
+      message: `iPhone push subscribe hoyni (${detail}). Home Screen app close kore abr try korun.`,
+    };
   }
 
   const saveResp = await authorizedPushFetch('/api/push/subscribe', {
@@ -258,7 +367,7 @@ export async function enableBackgroundPushNotifications(): Promise<{
     ok: true,
     totalDevices: data.totalDevices,
     message:
-      'Background notification & vibration চালু হয়েছে! Ekhon "Test in 5s" button chepe phone lock kore check korun.',
+      'Anowara Gaming background notification & vibration চালু হয়েছে! Ekhon "Test in 5s" button chepe phone lock kore check korun.',
   };
 }
 
@@ -300,7 +409,7 @@ export async function sendTestBackgroundPush(delaySeconds = 0): Promise<{
   if (delaySeconds > 0) {
     return {
       ok: true,
-      message: `${delaySeconds}s pore notification jabe! Ekhoni iPhone lock / Chrome close korun!`,
+      message: `${delaySeconds}s pore notification jabe! Ekhoni iPhone lock / app close korun!`,
     };
   }
   return {

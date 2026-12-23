@@ -4,6 +4,7 @@ import {
   BellOff,
   CheckCircle2,
   Download,
+  Radio,
   Share,
   Smartphone,
   Volume2,
@@ -13,12 +14,14 @@ import {
   disableBackgroundPushNotifications,
   enableBackgroundPushNotifications,
   fetchPushStatus,
+  getPushReadiness,
   isIOSDevice,
   isPushSupported,
   isStandalonePWA,
   sendTestBackgroundPush,
   type PushStatusInfo,
 } from '../../lib/pushNotifications';
+import { dynamicIsland } from '../../lib/dynamicIsland';
 import { alarmAudio } from '../../lib/utils';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -34,11 +37,13 @@ export const PhoneAlertsCard: React.FC<{
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [islandOn, setIslandOn] = useState<boolean>(() => dynamicIsland.isActive());
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
   const isIOS = isIOSDevice();
   const isStandalone = isStandalonePWA();
   const supported = isPushSupported();
+  const readiness = getPushReadiness();
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -54,6 +59,7 @@ export const PhoneAlertsCard: React.FC<{
 
   useEffect(() => {
     void refreshStatus();
+    return dynamicIsland.subscribe(setIslandOn);
   }, [refreshStatus]);
 
   useEffect(() => {
@@ -79,24 +85,44 @@ export const PhoneAlertsCard: React.FC<{
     }
   };
 
-  const handleEnable = async () => {
+  const handleToggleIsland = () => {
+    alarmAudio.unlock();
+    if (islandOn) {
+      dynamicIsland.stop(true);
+      setMsg('Dynamic Island live monitor off kora hoyeche.');
+    } else {
+      void dynamicIsland.start().then((ok) => {
+        if (ok) {
+          setMsg('Dynamic Island Live Monitor চালু হয়েছে! Screen lock ba app switch korleo timer cholbe.');
+        } else {
+          setErr('Dynamic Island audio start korte abr tap korun.');
+        }
+      });
+    }
+  };
+
+  const handleEnable = () => {
+    // Keep Notification.requestPermission() strictly inside the synchronous tap handler for iPhone Safari/PWA
     setBusy(true);
     setErr('');
     setMsg('');
-    try {
-      alarmAudio.unlock();
-      const res = await enableBackgroundPushNotifications();
-      if (res.ok) {
-        setMsg(res.message);
-      } else {
-        setErr(res.message);
-      }
-      await refreshStatus();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not enable background alerts.');
-    } finally {
-      setBusy(false);
-    }
+    alarmAudio.unlock();
+    void dynamicIsland.start();
+    void enableBackgroundPushNotifications()
+      .then(async (res) => {
+        if (res.ok) {
+          setMsg(res.message);
+        } else {
+          setErr(res.message);
+        }
+        await refreshStatus();
+      })
+      .catch((e) => {
+        setErr(e instanceof Error ? e.message : 'Could not enable background alerts.');
+      })
+      .finally(() => {
+        setBusy(false);
+      });
   };
 
   const handleDisable = async () => {
@@ -150,7 +176,7 @@ export const PhoneAlertsCard: React.FC<{
             {status?.isThisDeviceSubscribed
               ? 'Background Notification & Vibration ACTIVE on this phone!'
               : isIOS && !isStandalone
-              ? 'Step 1: Add AGZ Admin to iPhone Home Screen'
+              ? 'Step 1: Add Anowara Gaming to iPhone Home Screen'
               : 'Background Push Alerts Not Enabled Yet'}
           </span>
         </div>
@@ -159,6 +185,73 @@ export const PhoneAlertsCard: React.FC<{
             {status.totalDevices} phone(s) · {status.activeScheduledAlarms} timer(s)
           </span>
         )}
+      </div>
+
+      {/* Quick iPhone Diagnostics Row */}
+      <div className="grid grid-cols-3 gap-1.5 text-[10px] font-bold text-center">
+        <div
+          className={`rounded-lg border px-2 py-1.5 ${
+            isStandalone || !isIOS
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-amber-50 border-amber-200 text-amber-800'
+          }`}
+        >
+          {isStandalone ? 'App Mode ON' : isIOS ? 'Open Home App' : 'Browser Ready'}
+        </div>
+        <div
+          className={`rounded-lg border px-2 py-1.5 ${
+            readiness.permission === 'granted'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : readiness.permission === 'denied'
+              ? 'bg-red-50 border-red-200 text-red-700'
+              : 'bg-amber-50 border-amber-200 text-amber-800'
+          }`}
+        >
+          Perm: {readiness.permission.toUpperCase()}
+        </div>
+        <div
+          className={`rounded-lg border px-2 py-1.5 ${
+            status?.isThisDeviceSubscribed
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-slate-50 border-slate-200 text-slate-600'
+          }`}
+        >
+          {status?.isThisDeviceSubscribed ? 'Synced ON' : 'Not Synced'}
+        </div>
+      </div>
+
+      {/* Dynamic Island Live Monitor Card */}
+      <div
+        className={`rounded-xl border p-3.5 flex items-center justify-between gap-3 ${
+          islandOn ? 'bg-slate-900 border-slate-800 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className="flex items-start gap-2.5 min-w-0">
+          <Radio
+            className={`w-4 h-4 mt-0.5 shrink-0 ${
+              islandOn ? 'text-emerald-400 animate-pulse' : 'text-slate-500'
+            }`}
+          />
+          <div className="min-w-0">
+            <div className="text-xs font-extrabold">
+              Dynamic Island Live Monitor
+            </div>
+            <div className={`text-[11px] leading-snug mt-0.5 ${islandOn ? 'text-slate-300' : 'text-slate-600'}`}>
+              iPhone 15 Plus Dynamic Island &amp; Lock Screen-e live timer dekhay &amp; alarm audio ready rakhe.
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleToggleIsland}
+          className={`shrink-0 min-h-[38px] px-3.5 py-1.5 rounded-lg text-[11px] font-extrabold active:scale-95 ${
+            islandOn
+              ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
+              : 'bg-slate-900 hover:bg-slate-800 text-white'
+          }`}
+        >
+          {islandOn ? 'ON' : 'Turn ON'}
+        </button>
       </div>
 
       {/* Step 1: Install Guide (hidden when already installed in standalone mode) */}
@@ -180,12 +273,12 @@ export const PhoneAlertsCard: React.FC<{
                 <strong>Add to Home Screen</strong> → <strong>Add</strong> din.
               </li>
               <li>
-                Home Screen-e <strong>AGZ Admin</strong> icon asbe — oita open kore admin login korun, tarpor niche <strong>Enable Background Alerts</strong> button-e tap korun.
+                Home Screen-e <strong>Anowara Gaming</strong> icon asbe — oita open kore admin login korun, tarpor niche <strong>Enable iPhone Lock-Screen Alerts</strong> button-e tap korun.
               </li>
             </ol>
           ) : deferredPrompt ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>Install AGZ Admin app for instant lock-screen alerts &amp; vibration.</span>
+              <span>Install Anowara Gaming app for instant lock-screen alerts &amp; vibration.</span>
               <button
                 type="button"
                 onClick={() => void handleInstallAndroid()}
@@ -197,7 +290,7 @@ export const PhoneAlertsCard: React.FC<{
             </div>
           ) : (
             <p className="text-[12px] leading-relaxed">
-              On iPhone 15 Plus, open this link in <strong>Safari</strong> → tap <strong>Share</strong> → <strong>Add to Home Screen</strong>, then launch <strong>AGZ Admin</strong> to enable lock-screen vibration &amp; closed-app notifications.
+              On iPhone 15 Plus, open this link in <strong>Safari</strong> → tap <strong>Share</strong> → <strong>Add to Home Screen</strong>, then launch <strong>Anowara Gaming</strong> to enable lock-screen vibration &amp; closed-app notifications.
             </p>
           )}
         </div>
@@ -209,7 +302,7 @@ export const PhoneAlertsCard: React.FC<{
           <button
             type="button"
             disabled={busy}
-            onClick={() => void handleEnable()}
+            onClick={handleEnable}
             className="sm:col-span-2 min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-50 text-white text-xs font-extrabold shadow-sm"
           >
             <Bell className="w-4 h-4" />
@@ -276,13 +369,13 @@ export const PhoneAlertsCard: React.FC<{
               <strong>Settings → Sounds &amp; Haptics:</strong> <em>Play Haptics in Ring Mode</em> ebong <em>Play Haptics in Silent Mode</em> duitai <strong>ON</strong> rakhun.
             </li>
             <li>
-              <strong>Settings → Notifications → AGZ Admin:</strong> <em>Allow Notifications</em>, <em>Lock Screen</em>, <em>Banners</em> ebong <em>Sounds</em> <strong>ON</strong> rakhun.
+              <strong>Settings → Notifications → Anowara Gaming:</strong> <em>Allow Notifications</em>, <em>Lock Screen</em>, <em>Banners</em> ebong <em>Sounds</em> <strong>ON</strong> rakhun.
             </li>
             <li>
               <strong>Focus / Do Not Disturb</strong> OFF rakhun, nahole vibration/sound block hobe.
             </li>
             <li>
-              Apple iOS-er karone Chrome tab bhetor theke direct website vibration kora jay na — <strong>Add to Home Screen + Background Push</strong> korle Chrome bondho thakleo iOS nije phone-er strong Taptic Engine vibrate &amp; ring kore!
+              Native Live Activity sudhu App Store app-e thake, tai web app-e <strong>Dynamic Island Live Monitor</strong> (Media Bar) + <strong>Background Push</strong> diye lock screen &amp; Dynamic Island-e Anowara Gaming live thakbe ebong time up hole vibrate &amp; ring korbe.
             </li>
           </ul>
           {!supported && !isIOS && (
@@ -312,7 +405,7 @@ export const PhoneAlertsModal: React.FC<{
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="font-display font-bold text-lg text-slate-900">
-              iPhone 15 Plus Vibration &amp; Background Alerts
+              Anowara Gaming — iPhone Alerts &amp; Dynamic Island
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Chrome bondho ba screen lock thakleo station sesh hole notification &amp; vibration.

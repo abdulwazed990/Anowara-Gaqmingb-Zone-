@@ -1,4 +1,4 @@
-/* Service Worker for ANOWARA GAMING ZONE — Real Background Web Push & Vibration */
+/* Service Worker for Anowara Gaming — Real Background Web Push & Vibration */
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -10,7 +10,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'ANOWARA GAMING ZONE — Alarm!',
+    title: 'Anowara Gaming — Time Up!',
     body: 'A PlayStation station timer has completed. Tap to open POS.',
     tag: 'agz-alarm',
     url: '/#admin',
@@ -36,7 +36,7 @@ self.addEventListener('push', (event) => {
     renotify: true,
     requireInteraction: true,
     silent: false,
-    vibrate: [800, 150, 800, 150, 1000, 150, 800],
+    vibrate: [900, 150, 900, 150, 1200, 150, 900],
     timestamp: Date.now(),
     data: {
       url: payload.url || '/#admin',

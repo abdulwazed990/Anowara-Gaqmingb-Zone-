@@ -310,10 +310,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const profile = await resolveStaffProfileFromAuth(firebaseUser);
         if (!active) return;
-        await initializeStoreDefaultsIfEmpty(profile);
-        if (!active) return;
         setStaffProfile(profile);
         setAuthError('');
+        // Run default seeding in background so Admin cold-open is never blocked by extra Firestore reads
+        void initializeStoreDefaultsIfEmpty(profile).catch(() => undefined);
       } catch (err) {
         if (!active) return;
         setStaffProfile(null);
